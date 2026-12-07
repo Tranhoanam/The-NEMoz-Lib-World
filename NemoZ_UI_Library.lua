@@ -2420,13 +2420,13 @@ function NemoZLibrary:CreateWindow(config)
                     or tostring(imageID)
             end
 
-            local captionAreaHeight = hasCaption and 34 or 0
-            local imgHeight = hasCaption and (totalHeight - captionAreaHeight - 16) or (totalHeight - 16)
+            local captionAreaHeight = hasCaption and 28 or 0
+            local maxImgHeight = hasCaption and (totalHeight - captionAreaHeight - 18) or (totalHeight - 16)
 
             local imgFrame = new("Frame", container, {
                 AnchorPoint = Vector2.new(0.5, 0),
                 Position = UDim2.new(0.5, 0, 0, 8),
-                Size = UDim2.new(0, imgHeight * 2, 0, imgHeight),
+                Size = UDim2.new(1, -16, 0, maxImgHeight),
                 BackgroundColor3 = mix(Theme.Background, -0.35),
                 BorderSizePixel = 0,
                 ClipsDescendants = true,
@@ -2434,9 +2434,9 @@ function NemoZLibrary:CreateWindow(config)
             })
             round(imgFrame, 8)
             new("UIAspectRatioConstraint", imgFrame, {
-                AspectRatio = 2,
-                AspectType = Enum.AspectType.FitWithinMaxSize,
-                DominantAxis = Enum.DominantAxis.Height
+                AspectRatio = 2.5,
+                AspectType = Enum.AspectType.ScaleWithParentSize,
+                DominantAxis = Enum.DominantAxis.Width
             })
 
             local imgStroke = new("UIStroke", imgFrame, {
@@ -2456,8 +2456,9 @@ function NemoZLibrary:CreateWindow(config)
 
             if hasCaption then
                 new("TextLabel", container, {
-                    Size = UDim2.new(1, -24, 0, captionAreaHeight),
-                    Position = UDim2.new(0, 12, 0, imgHeight + 12),
+                    Size = UDim2.new(1, -20, 0, captionAreaHeight),
+                    Position = UDim2.new(0.5, 0, 1, -6),
+                    AnchorPoint = Vector2.new(0.5, 1),
                     BackgroundTransparency = 1,
                     Text = captionStr,
                     TextColor3 = MUTED,
@@ -2469,7 +2470,7 @@ function NemoZLibrary:CreateWindow(config)
                     ZIndex = 3
                 })
             end
-
+            
             local entry = {
                 Type = "Image",
                 Label = imageName or "Image",
