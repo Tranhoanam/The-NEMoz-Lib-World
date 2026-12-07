@@ -2422,8 +2422,8 @@ function NemoZLibrary:CreateWindow(config)
 
             local captionAreaHeight = hasCaption and 28 or 0
             local topPad = hasCaption and 8 or 0
-            local bottomPad = hasCaption and (captionAreaHeight + 14) or 0
-            local maxImgHeight = math.max(24, totalHeight - topPad - bottomPad)
+            local maxImgHeight = 138
+            local sideMargin = 24
 
             local imgFrame = new("Frame", container, {
                 AnchorPoint = Vector2.new(0.5, hasCaption and 0 or 0.5),
@@ -2440,13 +2440,12 @@ function NemoZLibrary:CreateWindow(config)
                 if not imgFrame or not imgFrame.Parent or not container or not container.Parent then
                     return
                 end
-                local sideMargin = hasCaption and 16 or 24
                 local availW = math.max(40, container.AbsoluteSize.X - sideMargin)
                 local targetH = math.min(maxImgHeight, availW / 2.5)
                 local targetW = targetH * 2.5
                 imgFrame.Size = UDim2.fromOffset(math.floor(targetW), math.floor(targetH))
             end
-
+            
             syncImageFrame()
             trackConnection(container:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncImageFrame))
             
