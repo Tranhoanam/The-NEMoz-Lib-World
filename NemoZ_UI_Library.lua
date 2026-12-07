@@ -557,9 +557,29 @@ function NemoZLibrary:CreateWindow(config)
             BorderSizePixel = 0,
             AutoButtonColor = false,
             Active = true,
-            ClipsDescendants = false
+            ClipsDescendants = false,
+            ZIndex = 2
         })
         round(floatBtn, 7)
+
+        local inlineBox = nil
+        if elementType == "TextBox" then
+            inlineBox = new("TextBox", floatRoot, {
+                Size = UDim2.new(1, -12, 1, 0),
+                Position = UDim2.new(0, 6, 0, 0),
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0,
+                Text = "",
+                PlaceholderText = "",
+                TextColor3 = WHITE,
+                Font = Enum.Font.GothamMedium,
+                TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Center,
+                ClearTextOnFocus = false,
+                Visible = false,
+                ZIndex = 5
+            })
+        end
 
         local stroke = new("UIStroke", floatBtn, {
             Thickness = 1.3,
@@ -572,18 +592,111 @@ function NemoZLibrary:CreateWindow(config)
             BackgroundColor3 = Color3.fromRGB(255, 75, 75),
             BorderSizePixel = 0,
             Visible = false,
-            ZIndex = 4
+            ZIndex = 6
         })
         roundFull(deleteBar)
+
+        local isEditingText = false
+        local currentTypedText = ""
+
+        local function resizeFloatToContent(textToMeasure)
+            if not floatRoot or not floatRoot.Parent then return end
+            local displayStr = (textToMeasure and textToMeasure ~= "") and textToMeasure or labelText
+            local measuredX = 0
+            pcall(function()
+                measuredX = TextService:GetTextSize(
+                    displayStr,
+                    12,
+                    Enum.Font.GothamMedium,
+                    Vector2.new(400, height)
+                ).X
+            end)
+            local nextWidth = math.max(70, math.floor(measuredX + 24))
+            local nextSize = UDim2.fromOffset(nextWidth, height)
+            floatRoot.Size = nextSize
+            floatRoot.Position = clampGuiPositionToScreen(floatRoot.Position, nextSize)
+        end
+
+        local function syncTextBoxDisplay(newText, editing)
+            if elementType ~= "TextBox" then return end
+            if newText ~= nil then
+                currentTypedText = tostring(newText)
+            end
+            if editing ~= nil then
+                isEditingText = editing
+            end
+
+            if isEditingText then
+                floatBtn.Text = ""
+                if inlineBox then
+                    inlineBox.Visible = true
+                    inlineBox.Text = currentTypedText
+                end
+                resizeFloatToContent(currentTypedText)
+            else
+                if inlineBox then
+                    inlineBox.Visible = false
+                end
+                if currentTypedText ~= "" then
+                    floatBtn.Text = currentTypedText
+                    resizeFloatToContent(currentTypedText)
+                else
+                    floatBtn.Text = labelText
+                    resizeFloatToContent(labelText)
+                end
+            end
+        end
+
+        local function beginInlineTextEdit()
+            if elementType ~= "TextBox" or not inlineBox then return end
+            if elementId and ElementSnapshots[elementId] then
+                local ok, snapVal = pcall(ElementSnapshots[elementId])
+                if ok and type(snapVal) == "string" then
+                    currentTypedText = snapVal
+                end
+            end
+            syncTextBoxDisplay(currentTypedText, true)
+            task.defer(function()
+                if inlineBox and inlineBox.Parent then
+                    pcall(function() inlineBox:CaptureFocus() end)
+                end
+            end)
+        end
+
+        if inlineBox then
+            inlineBox:GetPropertyChangedSignal("Text"):Connect(function()
+                if not isEditingText then return end
+                currentTypedText = inlineBox.Text
+                resizeFloatToContent(currentTypedText)
+            end)
+
+            inlineBox.FocusLost:Connect(function(enterPressed)
+                local finalText = inlineBox.Text
+                syncTextBoxDisplay(finalText, false)
+                if onTrigger then
+                    pcall(onTrigger, finalText, enterPressed)
+                end
+                refreshFloatingButtonsForElement(elementId)
+            end)
+        end
 
         local function refreshAppearance()
             if not floatRoot.Parent then return end
             local isOn = getActiveState and getActiveState() or false
             floatBtn.BackgroundColor3 = isOn and Theme.Primary or mix(Theme.Background, -0.2)
             stroke.Color = isOn and mix(Theme.Primary, 0.25) or mix(Theme.Background, 0.18)
+            if elementType == "TextBox" and not isEditingText then
+                if elementId and ElementSnapshots[elementId] then
+                    local ok, snapVal = pcall(ElementSnapshots[elementId])
+                    if ok and type(snapVal) == "string" then
+                        currentTypedText = snapVal
+                    end
+                end
+                syncTextBoxDisplay(currentTypedText, false)
+            end
         end
         onTheme(refreshAppearance, floatRoot)
-
+        
         local function snapshot()
             return {
                 ElementId = elementId,
@@ -691,13 +804,17 @@ function NemoZLibrary:CreateWindow(config)
                 if floatRoot.Parent then
                     saveFloatingPosition()
                 end
-                if shouldTriggerClick and onTrigger then
-                    pcall(onTrigger)
-                    refreshFloatingButtonsForElement(elementId)
+                if shouldTriggerClick then
+                    if elementType == "TextBox" then
+                        beginInlineTextEdit()
+                    elseif onTrigger then
+                        pcall(onTrigger)
+                        refreshFloatingButtonsForElement(elementId)
+                    end
                 end
             end
         end))
-
+        
         -- Release everything this floating button owns when it is destroyed (hold-delete, Save history off, re-run)
         floatRoot.Destroying:Connect(function()
             for _, conn in ipairs(floatConns) do
@@ -2291,12 +2408,13 @@ function NemoZLibrary:CreateWindow(config)
             end)
 
             if not homeFlag then
-                local function triggerTextBoxFloat()
-                    if inputBox and inputBox.Parent then
-                        pcall(function() inputBox:CaptureFocus() end)
+                local function triggerTextBoxFloat(typedText, enterPressed)
+                    if typedText ~= nil then
+                        inputBox.Text = tostring(typedText)
+                        recordElementState(elementId, inputBox.Text, homeFlag)
                     end
                     if callback then
-                        pcall(function() callback(inputBox.Text, false) end)
+                        pcall(function() callback(inputBox.Text, enterPressed == true) end)
                     end
                 end
 
@@ -2315,6 +2433,10 @@ function NemoZLibrary:CreateWindow(config)
                     if wasHold() then
                         pcall(function() inputBox:ReleaseFocus() end)
                     end
+                end)
+
+                inputBox:GetPropertyChangedSignal("Text"):Connect(function()
+                    refreshFloatingButtonsForElement(elementId)
                 end)
 
                 ElementSnapshots[elementId] = function() return inputBox.Text end
