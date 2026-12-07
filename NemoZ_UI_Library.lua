@@ -2421,23 +2421,40 @@ function NemoZLibrary:CreateWindow(config)
             end
 
             local captionAreaHeight = hasCaption and 28 or 0
-            local maxImgHeight = hasCaption and (totalHeight - captionAreaHeight - 18) or (totalHeight - 16)
+            local topPad = 8
+            local bottomPad = hasCaption and (captionAreaHeight + 14) or 8
+            local maxImgHeight = math.max(24, totalHeight - topPad - bottomPad)
+            local ratio = 2.3
 
             local imgFrame = new("Frame", container, {
                 AnchorPoint = Vector2.new(0.5, 0),
-                Position = UDim2.new(0.5, 0, 0, 8),
-                Size = UDim2.new(1, -16, 0, maxImgHeight),
+                Position = UDim2.new(0.5, 0, 0, topPad),
+                Size = UDim2.fromOffset(maxImgHeight * ratio, maxImgHeight),
                 BackgroundColor3 = mix(Theme.Background, -0.35),
                 BorderSizePixel = 0,
                 ClipsDescendants = true,
                 ZIndex = 2
             })
             round(imgFrame, 8)
+
             new("UIAspectRatioConstraint", imgFrame, {
-                AspectRatio = 2.5,
+                AspectRatio = ratio,
                 AspectType = Enum.AspectType.ScaleWithParentSize,
-                DominantAxis = Enum.DominantAxis.Width
+                DominantAxis = Enum.DominantAxis.Height
             })
+
+            local function syncImageFrame()
+                if not imgFrame or not imgFrame.Parent or not container or not container.Parent then
+                    return
+                end
+                local availW = math.max(40, container.AbsoluteSize.X - 16)
+                local targetH = math.min(maxImgHeight, availW / ratio)
+                local targetW = targetH * ratio
+                imgFrame.Size = UDim2.fromOffset(math.floor(targetW), math.floor(targetH))
+            end
+
+            syncImageFrame()
+            trackConnection(container:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncImageFrame))
 
             local imgStroke = new("UIStroke", imgFrame, {
                 Thickness = 1.5,
