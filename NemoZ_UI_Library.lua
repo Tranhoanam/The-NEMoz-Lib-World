@@ -2420,11 +2420,40 @@ function NemoZLibrary:CreateWindow(config)
                     or tostring(imageID)
             end
 
+        function TabData:CreateImage(imageName, imageID, captionText, forceHome)
+            if type(captionText) == "boolean" and forceHome == nil then
+                forceHome = captionText
+                captionText = nil
+            end
+
+            local homeFlag = resolveHome(forceHome)
+            local elementId = makeElementId("Image", imageName)
+            local captionStr = (captionText ~= nil) and tostring(captionText) or ""
+            local hasCaption = captionStr ~= ""
+
+            local baseHeight = 45
+            local totalHeight = hasCaption and (baseHeight * 4) or (baseHeight * 3)
+
+            local holder = createHolder(totalHeight, 10)
+            local container = createSurface(holder, "Frame", {ClipsDescendants = true, Active = true})
+
+            local decorStroke = container:FindFirstChildOfClass("UIStroke")
+            if decorStroke then
+                bindPrimary(decorStroke, "Color", 0.2)
+            end
+
+            local assetId = ""
+            if imageID ~= nil and tostring(imageID) ~= "" then
+                assetId = (type(imageID) == "number" or tostring(imageID):match("^%d+$"))
+                    and ("rbxassetid://" .. tostring(imageID))
+                    or tostring(imageID)
+            end
+
+            local ratio = 2.4
             local captionAreaHeight = hasCaption and 28 or 0
             local topPad = 8
             local bottomPad = hasCaption and (captionAreaHeight + 14) or 8
             local maxImgHeight = math.max(24, totalHeight - topPad - bottomPad)
-            local ratio = 2.3
 
             local imgFrame = new("Frame", container, {
                 AnchorPoint = Vector2.new(0.5, 0),
@@ -2436,7 +2465,6 @@ function NemoZLibrary:CreateWindow(config)
                 ZIndex = 2
             })
             round(imgFrame, 8)
-
             new("UIAspectRatioConstraint", imgFrame, {
                 AspectRatio = ratio,
                 AspectType = Enum.AspectType.ScaleWithParentSize,
@@ -2487,7 +2515,25 @@ function NemoZLibrary:CreateWindow(config)
                     ZIndex = 3
                 })
             end
-            
+
+            local entry = {
+                Type = "Image",
+                Label = imageName or "Image",
+                Image = imageID,
+                OnTrigger = function() end
+            }
+
+            attachFiveSecondHoldToCreateFloat(container, imageName or "Image", homeFlag, function()
+                createFloatingFromEntry(elementId, entry)
+            end)
+
+            if not homeFlag then
+                registerFloatingSource(elementId, entry)
+            end
+
+            return container
+        end
+        
             local entry = {
                 Type = "Image",
                 Label = imageName or "Image",
