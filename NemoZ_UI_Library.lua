@@ -510,6 +510,13 @@ function NemoZLibrary:CreateWindow(config)
         local getActiveState = spec.GetActiveState
         local elementId = spec.ElementId
         local elementType = spec.ElementType or "Button"
+        local isImageFloat = (elementType == "Image")
+        local imageAsset = ""
+        if spec.Image ~= nil and tostring(spec.Image) ~= "" then
+            imageAsset = (type(spec.Image) == "number" or tostring(spec.Image):match("^%d+$"))
+                and ("rbxassetid://" .. tostring(spec.Image))
+                or tostring(spec.Image)
+        end
 
         local floatGui = TargetParent:FindFirstChild("NemoZ_FloatingGui") or new("ScreenGui", TargetParent, {
             Name = "NemoZ_FloatingGui",
@@ -530,6 +537,9 @@ function NemoZLibrary:CreateWindow(config)
         end)
         local width = math.clamp(math.floor(measuredWidth + 22), 70, 114)
         local height = 34
+        if isImageFloat then
+            width, height = 56, 56
+        end
         local buttonSize = UDim2.fromOffset(width, height)
 
         -- Root holder: carries position/size and the aura; the button sits on top of the aura
@@ -549,7 +559,7 @@ function NemoZLibrary:CreateWindow(config)
 
         local floatBtn = new("TextButton", floatRoot, {
             Size = UDim2.new(1, 0, 1, 0),
-            Text = labelText,
+            Text = isImageFloat and "" or labelText,
             TextColor3 = WHITE,
             Font = Enum.Font.GothamMedium,
             TextSize = 12,
@@ -557,10 +567,23 @@ function NemoZLibrary:CreateWindow(config)
             BorderSizePixel = 0,
             AutoButtonColor = false,
             Active = true,
-            ClipsDescendants = false,
+            ClipsDescendants = isImageFloat,
             ZIndex = 2
         })
-        round(floatBtn, 7)
+        round(floatBtn, isImageFloat and 9 or 7)
+
+        if isImageFloat then
+            -- Floating image keeps its natural ratio (Fit), no caption
+            local floatImage = new("ImageLabel", floatBtn, {
+                Size = UDim2.new(1, -8, 1, -8),
+                Position = UDim2.new(0, 4, 0, 4),
+                BackgroundTransparency = 1,
+                Image = imageAsset,
+                ScaleType = Enum.ScaleType.Fit,
+                ZIndex = 3
+            })
+            round(floatImage, 6)
+        end
 
         local inlineBox = nil
         if elementType == "TextBox" then
@@ -683,8 +706,15 @@ function NemoZLibrary:CreateWindow(config)
         local function refreshAppearance()
             if not floatRoot.Parent then return end
             local isOn = getActiveState and getActiveState() or false
-            floatBtn.BackgroundColor3 = isOn and Theme.Primary or mix(Theme.Background, -0.2)
-            stroke.Color = isOn and mix(Theme.Primary, 0.25) or mix(Theme.Background, 0.18)
+            if isImageFloat then
+                floatBtn.BackgroundColor3 = mix(Theme.Background, -0.3)
+                stroke.Color = mix(Theme.Primary, 0.35)
+                stroke.Thickness = 1.6
+            else
+                floatBtn.BackgroundColor3 = isOn and Theme.Primary or mix(Theme.Background, -0.2)
+                stroke.Color = isOn and mix(Theme.Primary, 0.25) or mix(Theme.Background, 0.18)
+                stroke.Thickness = 1.3
+            end
             if elementType == "TextBox" and not isEditingText then
                 if elementId and ElementSnapshots[elementId] then
                     local ok, snapVal = pcall(ElementSnapshots[elementId])
@@ -702,6 +732,7 @@ function NemoZLibrary:CreateWindow(config)
                 ElementId = elementId,
                 ElementType = elementType,
                 Label = labelText,
+                Image = spec.Image,
                 X = floatRoot.Position.X.Offset,
                 Y = floatRoot.Position.Y.Offset
             }
@@ -922,6 +953,7 @@ function NemoZLibrary:CreateWindow(config)
                     ElementId = elementId,
                     ElementType = info.ElementType or entry.Type,
                     Label = info.Label or entry.Label,
+                    Image = info.Image or entry.Image,
                     Position = UDim2.fromOffset(tonumber(info.X) or 110, tonumber(info.Y) or 160),
                     OnTrigger = entry.OnTrigger,
                     GetActiveState = entry.GetActiveState
@@ -936,6 +968,7 @@ function NemoZLibrary:CreateWindow(config)
             ElementId = elementId,
             ElementType = entry.Type,
             Label = entry.Label,
+            Image = entry.Image,
             OnTrigger = entry.OnTrigger,
             GetActiveState = entry.GetActiveState
         })
@@ -2358,6 +2391,103 @@ function NemoZLibrary:CreateWindow(config)
             return container
         end
 
+        function TabData:CreateImage(imageName, imageID, captionText, forceHome)
+            if type(captionText) == "boolean" and forceHome == nil then
+                forceHome = captionText
+                captionText = nil
+            end
+
+            local homeFlag = resolveHome(forceHome)
+            local elementId = makeElementId("Image", imageName)
+            local captionStr = (captionText ~= nil) and tostring(captionText) or ""
+            local hasCaption = captionStr ~= ""
+
+            local baseHeight = 45
+            local totalHeight = hasCaption and (baseHeight * 4) or (baseHeight * 3)
+
+            local holder = createHolder(totalHeight, 10)
+            local container = createSurface(holder, "Frame", {ClipsDescendants = true, Active = true})
+
+            local decorStroke = container:FindFirstChildOfClass("UIStroke")
+            if decorStroke then
+                bindPrimary(decorStroke, "Color", 0.2)
+            end
+
+            local assetId = ""
+            if imageID ~= nil and tostring(imageID) ~= "" then
+                assetId = (type(imageID) == "number" or tostring(imageID):match("^%d+$"))
+                    and ("rbxassetid://" .. tostring(imageID))
+                    or tostring(imageID)
+            end
+
+            local captionAreaHeight = hasCaption and 34 or 0
+            local imgHeight = hasCaption and (totalHeight - captionAreaHeight - 16) or (totalHeight - 16)
+
+            local imgFrame = new("Frame", container, {
+                AnchorPoint = Vector2.new(0.5, 0),
+                Position = UDim2.new(0.5, 0, 0, 8),
+                Size = UDim2.new(0, imgHeight * 2, 0, imgHeight),
+                BackgroundColor3 = mix(Theme.Background, -0.35),
+                BorderSizePixel = 0,
+                ClipsDescendants = true,
+                ZIndex = 2
+            })
+            round(imgFrame, 8)
+            new("UIAspectRatioConstraint", imgFrame, {
+                AspectRatio = 2,
+                AspectType = Enum.AspectType.FitWithinMaxSize,
+                DominantAxis = Enum.DominantAxis.Height
+            })
+
+            local imgStroke = new("UIStroke", imgFrame, {
+                Thickness = 1.5,
+                ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+            })
+            bindPrimary(imgStroke, "Color", 0.25)
+
+            local imgLabel = new("ImageLabel", imgFrame, {
+                Size = UDim2.new(1, 0, 1, 0),
+                BackgroundTransparency = 1,
+                Image = assetId,
+                ScaleType = Enum.ScaleType.Stretch,
+                ZIndex = 3
+            })
+            round(imgLabel, 8)
+
+            if hasCaption then
+                new("TextLabel", container, {
+                    Size = UDim2.new(1, -24, 0, captionAreaHeight),
+                    Position = UDim2.new(0, 12, 0, imgHeight + 12),
+                    BackgroundTransparency = 1,
+                    Text = captionStr,
+                    TextColor3 = MUTED,
+                    Font = Enum.Font.GothamMedium,
+                    TextSize = 12,
+                    TextWrapped = true,
+                    TextXAlignment = Enum.TextXAlignment.Center,
+                    TextYAlignment = Enum.TextYAlignment.Center,
+                    ZIndex = 3
+                })
+            end
+
+            local entry = {
+                Type = "Image",
+                Label = imageName or "Image",
+                Image = imageID,
+                OnTrigger = function() end
+            }
+
+            attachFiveSecondHoldToCreateFloat(container, imageName or "Image", homeFlag, function()
+                createFloatingFromEntry(elementId, entry)
+            end)
+
+            if not homeFlag then
+                registerFloatingSource(elementId, entry)
+            end
+
+            return container
+        end
+        
         function TabData:CreateLabel(labelText)
             local label = new("TextLabel", page, {
                 Size = UDim2.new(0.9, 0, 0, 30),
