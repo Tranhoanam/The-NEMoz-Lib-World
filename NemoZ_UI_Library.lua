@@ -113,6 +113,160 @@ local function isMove(input)
         or input.UserInputType == Enum.UserInputType.Touch
 end
 
+-- FeatureGuard: lifecycle manager shared through getgenv().
+-- Every loop (task.spawn / while) and connection started by a feature is tied to a token and a
+-- cleanup list, so re-running the script or switching a control never leaves orphaned threads.
+local GlobalEnv = (getgenv and getgenv()) or _G
+GlobalEnv.NemoZ_Guards = GlobalEnv.NemoZ_Guards or {}
+GlobalEnv.NemoZ_GlobalCleanups = GlobalEnv.NemoZ_GlobalCleanups or {}
+
+-- Stop everything left over from the previous execution before creating a new session
+if type(GlobalEnv.NemoZ_RunAllCleanups) == "function" then
+    pcall(GlobalEnv.NemoZ_RunAllCleanups)
+end
+
+local FeatureGuard = {}
+
+function FeatureGuard.new(key)
+    assert(type(key) == "string" and key ~= "", "FeatureGuard needs a non-empty string key")
+
+    -- A guard with the same key from an earlier run is stopped and removed first
+    if GlobalEnv.NemoZ_Guards[key] then
+        pcall(GlobalEnv.NemoZ_Guards[key].Destroy)
+    end
+
+    local active = false
+    local token = 0
+    local thread = nil
+    local connections = {}
+    local objects = {}
+    local customCleanups = {}
+
+    local function trackConn(conn)
+        if conn then
+            table.insert(connections, conn)
+        end
+        return conn
+    end
+
+    local function trackObj(obj)
+        if obj then
+            table.insert(objects, obj)
+        end
+        return obj
+    end
+
+    local function addCleanup(fn)
+        if type(fn) == "function" then
+            table.insert(customCleanups, fn)
+        end
+        return fn
+    end
+
+    local function cleanupResources()
+        for i = #customCleanups, 1, -1 do
+            pcall(customCleanups[i])
+            customCleanups[i] = nil
+        end
+        for i = #connections, 1, -1 do
+            local conn = connections[i]
+            pcall(function() conn:Disconnect() end)
+            connections[i] = nil
+        end
+        for i = #objects, 1, -1 do
+            local obj = objects[i]
+            pcall(function()
+                if typeof(obj) == "Instance" then
+                    obj:Destroy()
+                end
+            end)
+            objects[i] = nil
+        end
+    end
+
+    local function stop()
+        active = false
+        token += 1
+        local oldThread = thread
+        thread = nil
+        -- Clean up first: Stop() may be called from inside the guarded thread itself
+        cleanupResources()
+        if oldThread and oldThread ~= coroutine.running() then
+            pcall(task.cancel, oldThread)
+        end
+    end
+
+    local function isRunning(expectedToken)
+        if not active then
+            return false
+        end
+        if expectedToken ~= nil then
+            return token == expectedToken
+        end
+        return true
+    end
+
+    local guard = {}
+
+    function guard.Start(runFn)
+        -- Always kill the previous run so loops never stack
+        stop()
+
+        active = true
+        token += 1
+        local myToken = token
+
+        local function checkActive()
+            return isRunning(myToken)
+        end
+
+        thread = task.spawn(function()
+            if type(runFn) == "function" then
+                local ok, err = pcall(runFn, checkActive, trackConn, trackObj, addCleanup, stop)
+                if not ok then
+                    warn("[NemoZ FeatureGuard] " .. key .. ": " .. tostring(err))
+                    if token == myToken then
+                        stop()
+                    end
+                end
+            end
+        end)
+    end
+
+    guard.Stop = stop
+    guard.IsRunning = function()
+        return isRunning()
+    end
+
+    function guard.Destroy()
+        stop()
+        if GlobalEnv.NemoZ_Guards[key] == guard then
+            GlobalEnv.NemoZ_Guards[key] = nil
+        end
+        for i = #GlobalEnv.NemoZ_GlobalCleanups, 1, -1 do
+            if GlobalEnv.NemoZ_GlobalCleanups[i] == guard.Destroy then
+                table.remove(GlobalEnv.NemoZ_GlobalCleanups, i)
+                break
+            end
+        end
+    end
+
+    GlobalEnv.NemoZ_Guards[key] = guard
+    table.insert(GlobalEnv.NemoZ_GlobalCleanups, guard.Destroy)
+    return guard
+end
+
+GlobalEnv.NemoZ_RunAllCleanups = function()
+    for i = #GlobalEnv.NemoZ_GlobalCleanups, 1, -1 do
+        local fn = GlobalEnv.NemoZ_GlobalCleanups[i]
+        GlobalEnv.NemoZ_GlobalCleanups[i] = nil
+        pcall(fn)
+    end
+    table.clear(GlobalEnv.NemoZ_Guards)
+end
+
+NemoZLibrary.FeatureGuard = FeatureGuard
+
 local function getViewportSize()
     local camera = workspace.CurrentCamera
     if camera and camera.ViewportSize.X > 0 and camera.ViewportSize.Y > 0 then
@@ -183,14 +337,26 @@ function NemoZLibrary:CreateWindow(config)
     local Keybinds = {}
     local listeningBind = nil
 
-    local function onTheme(callback)
-        table.insert(ThemeListeners, callback)
+    -- owner (optional): when that Instance is destroyed its listener is dropped on the next fire
+    local function onTheme(callback, owner)
+        table.insert(ThemeListeners, {fn = callback, owner = owner})
         callback()
     end
 
     local function fireTheme()
-        for _, callback in ipairs(ThemeListeners) do
-            pcall(callback)
+        local dead
+        for index, entry in ipairs(ThemeListeners) do
+            if entry.owner and not entry.owner.Parent then
+                dead = dead or {}
+                table.insert(dead, index)
+            else
+                pcall(entry.fn)
+            end
+        end
+        if dead then
+            for i = #dead, 1, -1 do
+                table.remove(ThemeListeners, dead[i])
+            end
         end
     end
 
@@ -212,6 +378,7 @@ function NemoZLibrary:CreateWindow(config)
     local FloatingButtonRegistry = {}
     local ElementSnapshots = {}
     local ElementIdCounts = {}
+    local AllFloatingAuras = {}
     local historyLoaded = false
 
     local function saveConfig()
@@ -264,7 +431,7 @@ function NemoZLibrary:CreateWindow(config)
         saveToken = saveToken + 1
         local token = saveToken
         task.delay(0.6, function()
-            if token == saveToken then
+            if token == saveToken and not isSessionStale() then
                 saveConfig()
             end
         end)
@@ -365,9 +532,23 @@ function NemoZLibrary:CreateWindow(config)
         local height = 34
         local buttonSize = UDim2.fromOffset(width, height)
 
-        local floatBtn = new("TextButton", floatGui, {
+        -- Root holder: carries position/size and the aura; the button sits on top of the aura
+        local floatRoot = new("Frame", floatGui, {
             Size = buttonSize,
             Position = clampGuiPositionToScreen(initialPos, buttonSize),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            ClipsDescendants = false
+        })
+
+        -- Same aura as the regular Create buttons, identical size for every floating button
+        local floatAura = addAura and addAura(floatRoot, 7, COMPONENT_EXTRAS, COMPONENT_TRANSPARENCY, floatRoot) or {}
+        
+        local auraRecord = {Root = floatRoot, Gradients = floatAura}
+        table.insert(AllFloatingAuras, auraRecord)
+
+        local floatBtn = new("TextButton", floatRoot, {
+            Size = UDim2.new(1, 0, 1, 0),
             Text = labelText,
             TextColor3 = WHITE,
             Font = Enum.Font.GothamMedium,
@@ -375,7 +556,8 @@ function NemoZLibrary:CreateWindow(config)
             TextTruncate = Enum.TextTruncate.AtEnd,
             BorderSizePixel = 0,
             AutoButtonColor = false,
-            Active = true
+            Active = true,
+            ClipsDescendants = false
         })
         round(floatBtn, 7)
 
@@ -385,30 +567,30 @@ function NemoZLibrary:CreateWindow(config)
         })
 
         local deleteBar = new("Frame", floatBtn, {
-            Size = UDim2.new(0, 0, 0, 2),
-            Position = UDim2.new(0, 0, 1, -2),
+            Size = UDim2.new(0, 0, 0, 4),
+            Position = UDim2.new(0, 4, 1, -6),
             BackgroundColor3 = Color3.fromRGB(255, 75, 75),
             BorderSizePixel = 0,
             Visible = false,
             ZIndex = 4
         })
-        round(deleteBar, 1)
+        roundFull(deleteBar)
 
         local function refreshAppearance()
-            if not floatBtn.Parent then return end
+            if not floatRoot.Parent then return end
             local isOn = getActiveState and getActiveState() or false
             floatBtn.BackgroundColor3 = isOn and Theme.Primary or mix(Theme.Background, -0.2)
             stroke.Color = isOn and mix(Theme.Primary, 0.25) or mix(Theme.Background, 0.18)
         end
-        onTheme(refreshAppearance)
+        onTheme(refreshAppearance, floatRoot)
 
         local function snapshot()
             return {
                 ElementId = elementId,
                 ElementType = elementType,
                 Label = labelText,
-                X = floatBtn.Position.X.Offset,
-                Y = floatBtn.Position.Y.Offset
+                X = floatRoot.Position.X.Offset,
+                Y = floatRoot.Position.Y.Offset
             }
         end
 
@@ -427,13 +609,13 @@ function NemoZLibrary:CreateWindow(config)
             deleting = false
             deleteToken += 1
             deleteBar.Visible = false
-            deleteBar.Size = UDim2.new(0, 0, 0, 2)
+            deleteBar.Size = UDim2.new(0, 0, 0, 4)
         end
 
         local function saveFloatingPosition()
             if SaveHistoryEnabled and elementId and SavedFloatingButtons[elementId] then
-                SavedFloatingButtons[elementId].X = floatBtn.Position.X.Offset
-                SavedFloatingButtons[elementId].Y = floatBtn.Position.Y.Offset
+                SavedFloatingButtons[elementId].X = floatRoot.Position.X.Offset
+                SavedFloatingButtons[elementId].Y = floatRoot.Position.Y.Offset
                 scheduleSave()
             end
         end
@@ -443,19 +625,19 @@ function NemoZLibrary:CreateWindow(config)
             floatDragging = true
             movedPastThreshold = false
             dragStartPos = input.Position
-            startBtnPos = floatBtn.Position
+            startBtnPos = floatRoot.Position
 
             deleting = true
             deleteToken += 1
             local currentToken = deleteToken
             local startTime = os.clock()
             deleteBar.Visible = true
-            deleteBar.Size = UDim2.new(0, 0, 0, 2)
+            deleteBar.Size = UDim2.new(0, 0, 0, 4)
 
             task.spawn(function()
-                while deleting and currentToken == deleteToken and not movedPastThreshold and floatBtn.Parent do
+                while deleting and currentToken == deleteToken and not movedPastThreshold and floatRoot.Parent and not isSessionStale() do
                     local ratio = math.clamp((os.clock() - startTime) / 5, 0, 1)
-                    deleteBar.Size = UDim2.new(ratio, 0, 0, 2)
+                    deleteBar.Size = UDim2.new(0, math.floor(ratio * math.max(floatBtn.AbsoluteSize.X - 8, 0)), 0, 4)
                     if ratio >= 1 then
                         deleting = false
                         floatDragging = false
@@ -467,7 +649,7 @@ function NemoZLibrary:CreateWindow(config)
                             local regList = FloatingButtonRegistry[elementId]
                             if regList then
                                 for i = #regList, 1, -1 do
-                                    if regList[i] and regList[i].Button == floatBtn then
+                                    if regList[i] and regList[i].Button == floatRoot then
                                         table.remove(regList, i)
                                     end
                                 end
@@ -476,7 +658,7 @@ function NemoZLibrary:CreateWindow(config)
                                 end
                             end
                         end
-                        floatBtn:Destroy()
+                        floatRoot:Destroy()
                         break
                     end
                     RunService.RenderStepped:Wait()
@@ -484,9 +666,10 @@ function NemoZLibrary:CreateWindow(config)
             end)
         end)
 
-        trackConnection(UserInputService.InputChanged:Connect(function(input)
+        local floatConns = {}
+        floatConns[#floatConns + 1] = trackConnection(UserInputService.InputChanged:Connect(function(input)
             if isSessionStale() then return end
-            if not (floatDragging and floatBtn.Parent and dragStartPos and isMove(input)) then return end
+            if not (floatDragging and floatRoot.Parent and dragStartPos and isMove(input)) then return end
             local delta = input.Position - dragStartPos
             if delta.Magnitude > 8 then
                 movedPastThreshold = true
@@ -494,18 +677,18 @@ function NemoZLibrary:CreateWindow(config)
             end
             if movedPastThreshold then
                 local nextPos = UDim2.fromOffset(startBtnPos.X.Offset + delta.X, startBtnPos.Y.Offset + delta.Y)
-                floatBtn.Position = clampGuiPositionToScreen(nextPos, floatBtn.Size)
+                floatRoot.Position = clampGuiPositionToScreen(nextPos, floatRoot.Size)
             end
         end))
 
-        trackConnection(UserInputService.InputEnded:Connect(function(input)
+        floatConns[#floatConns + 1] = trackConnection(UserInputService.InputEnded:Connect(function(input)
             if isSessionStale() then return end
             if not isPointer(input) then return end
             if floatDragging then
                 local shouldTriggerClick = not movedPastThreshold and deleting
                 floatDragging = false
                 cancelDeleteCountdown()
-                if floatBtn.Parent then
+                if floatRoot.Parent then
                     saveFloatingPosition()
                 end
                 if shouldTriggerClick and onTrigger then
@@ -515,8 +698,21 @@ function NemoZLibrary:CreateWindow(config)
             end
         end))
 
+        -- Release everything this floating button owns when it is destroyed (hold-delete, Save history off, re-run)
+        floatRoot.Destroying:Connect(function()
+            for _, conn in ipairs(floatConns) do
+                pcall(function() conn:Disconnect() end)
+            end
+            for i = #AllFloatingAuras, 1, -1 do
+                if AllFloatingAuras[i] == auraRecord then
+                    table.remove(AllFloatingAuras, i)
+                    break
+                end
+            end
+        end)
+
         local record = {
-            Button = floatBtn,
+            Button = floatRoot,
             Refresh = refreshAppearance,
             Snapshot = snapshot
         }
@@ -540,13 +736,14 @@ function NemoZLibrary:CreateWindow(config)
         end
 
         local holdBar = new("Frame", sourceButton, {
-            Size = UDim2.new(0, 0, 0, 3),
-            Position = UDim2.new(0, 0, 1, -3),
+            Size = UDim2.new(0, 0, 0, 4),
+            Position = UDim2.new(0, 6, 1, -6),
             BackgroundColor3 = Theme.Primary,
             BorderSizePixel = 0,
             ZIndex = 6,
             Visible = false
         })
+        roundFull(holdBar)
         bindPrimary(holdBar, "BackgroundColor3", 0.25)
 
         local holding = false
@@ -557,7 +754,7 @@ function NemoZLibrary:CreateWindow(config)
             holding = false
             holdToken += 1
             holdBar.Visible = false
-            holdBar.Size = UDim2.new(0, 0, 0, 3)
+            holdBar.Size = UDim2.new(0, 0, 0, 4)
         end
 
         sourceButton.InputBegan:Connect(function(input)
@@ -568,12 +765,12 @@ function NemoZLibrary:CreateWindow(config)
             local currentToken = holdToken
             local startClock = os.clock()
             holdBar.Visible = true
-            holdBar.Size = UDim2.new(0, 0, 0, 3)
+            holdBar.Size = UDim2.new(0, 0, 0, 4)
 
             task.spawn(function()
-                while holding and currentToken == holdToken do
+                while holding and currentToken == holdToken and not isSessionStale() do
                     local ratio = math.clamp((os.clock() - startClock) / 5, 0, 1)
-                    holdBar.Size = UDim2.new(ratio, 0, 0, 3)
+                    holdBar.Size = UDim2.new(0, math.floor(ratio * math.max(sourceButton.AbsoluteSize.X - 12, 0)), 0, 4)
                     if ratio >= 1 then
                         createdFromHold = true
                         stopHold()
@@ -651,7 +848,7 @@ function NemoZLibrary:CreateWindow(config)
         end
     end
 
-    local function addAura(parent, radius, extras, transparencies)
+    local function addAura(parent, radius, extras, transparencies, owner)
         local gradients = {}
         for index = #extras, 1, -1 do
             local extra = extras[index]
@@ -672,7 +869,7 @@ function NemoZLibrary:CreateWindow(config)
                     ColorSequenceKeypoint.new(0.5, Theme.Primary),
                     ColorSequenceKeypoint.new(1, mix(Theme.Primary, -0.35))
                 })
-            end)
+            end, owner)
             table.insert(gradients, gradient)
         end
         return gradients
@@ -950,31 +1147,40 @@ function NemoZLibrary:CreateWindow(config)
         end
 
         local function start(newMode, pos)
+            if isSessionStale() then return end
             mode = newMode
             lastPos = pos
             dirty = true
             if scroller then scroller.ScrollingEnabled = false end
             process()
             if not renderConn then
-                renderConn = RunService.RenderStepped:Connect(process)
+                renderConn = trackConnection(RunService.RenderStepped:Connect(function()
+                    if isSessionStale() then
+                        stop()
+                        return
+                    end
+                    process()
+                end))
             end
         end
-
+        
         area.InputBegan:Connect(function(input)
             if isPointer(input) then start("sv", input.Position) end
         end)
         hueHolder.InputBegan:Connect(function(input)
             if isPointer(input) then start("hue", input.Position) end
         end)
-        UserInputService.InputChanged:Connect(function(input)
+        trackConnection(UserInputService.InputChanged:Connect(function(input)
+            if isSessionStale() then return end
             if mode and isMove(input) then
                 lastPos = input.Position
                 dirty = true
             end
-        end)
-        UserInputService.InputEnded:Connect(function(input)
+        end))
+        trackConnection(UserInputService.InputEnded:Connect(function(input)
+            if isSessionStale() then return end
             if mode and isPointer(input) then stop() end
-        end)
+        end))
 
         visual()
 
@@ -1119,7 +1325,7 @@ function NemoZLibrary:CreateWindow(config)
             finished = true
             if conn then conn:Disconnect() end
             for index, listener in ipairs(ThemeListeners) do
-                if listener == recolorBlocks then
+                if listener.fn == recolorBlocks then
                     table.remove(ThemeListeners, index)
                     break
                 end
@@ -1132,7 +1338,7 @@ function NemoZLibrary:CreateWindow(config)
             end
         end
 
-        conn = RunService.RenderStepped:Connect(function()
+        conn = trackConnection(RunService.RenderStepped:Connect(function()
             local t = os.clock() - startClock
             if t >= TOTAL + 0.05 then
                 finish()
@@ -1248,7 +1454,7 @@ function NemoZLibrary:CreateWindow(config)
                 magentaLayer.TextTransparency = withFade(fringe)
                 mainLayer.TextTransparency = withFade(0.7 * (1 - reveal))
             end
-        end)
+        end))
 
         -- Fallback: open the menu even if the render loop errors
         task.delay(TOTAL + 1.5, finish)
@@ -1293,10 +1499,23 @@ function NemoZLibrary:CreateWindow(config)
 
     local auraAngle = 0
     trackConnection(RunService.Heartbeat:Connect(function(dt)
+        auraAngle = (auraAngle + dt * 25) % 360
         if MainWindow.Visible then
-            auraAngle = (auraAngle + dt * 25) % 360
             for index, gradient in ipairs(MainAura) do
                 gradient.Rotation = auraAngle + index * 30
+            end
+        end
+        -- Floating buttons rotate their aura in sync with the main window
+        for i = #AllFloatingAuras, 1, -1 do
+            local record = AllFloatingAuras[i]
+            if record.Root and record.Root.Parent then
+                for index, gradient in ipairs(record.Gradients) do
+                    if gradient.Parent and gradient.Parent.Parent then
+                        gradient.Rotation = auraAngle + index * 30
+                    end
+                end
+            else
+                table.remove(AllFloatingAuras, i)
             end
         end
     end))
@@ -1505,14 +1724,9 @@ function NemoZLibrary:CreateWindow(config)
         end
 
         local function makeElementId(elementType, elementName)
-            local base = tabName .. "/" .. elementType .. "/" .. tostring(elementName)
-            ElementIdCounts[base] = (ElementIdCounts[base] or 0) + 1
-            if ElementIdCounts[base] > 1 then
-                base = base .. "#" .. ElementIdCounts[base]
-            end
-            return base
+            return tabName .. "/" .. elementType .. "/" .. tostring(elementName)
         end
-
+        
         local function createHolder(height, radius)
             local holder = new("Frame", page, {
                 Size = UDim2.new(0.9, 0, 0, height),
@@ -1908,7 +2122,7 @@ function NemoZLibrary:CreateWindow(config)
         function TabData:CreateDropdownTarget(dropName, options, callback, forceHome)
             return buildDropdown(dropName, options, callback, true, forceHome)
         end
-
+        
         function TabData:CreateSlider(sliderName, min, max, callback, forceHome)
             local homeFlag = resolveHome(forceHome)
             local elementId = makeElementId("Slider", sliderName)
@@ -1992,17 +2206,19 @@ function NemoZLibrary:CreateWindow(config)
                     updateSlider(input.Position.X)
                 end
             end)
-            UserInputService.InputChanged:Connect(function(input)
+            trackConnection(UserInputService.InputChanged:Connect(function(input)
+                if isSessionStale() then return end
                 if sDragging and isMove(input) then
                     updateSlider(input.Position.X)
                 end
-            end)
-            UserInputService.InputEnded:Connect(function(input)
+            end))
+            trackConnection(UserInputService.InputEnded:Connect(function(input)
+                if isSessionStale() then return end
                 if sDragging and isPointer(input) then
                     sDragging = false
                     page.ScrollingEnabled = true
                 end
-            end)
+            end))
 
             valueBox.FocusLost:Connect(function()
                 local num = tonumber(valueBox.Text)
@@ -2075,7 +2291,34 @@ function NemoZLibrary:CreateWindow(config)
             end)
 
             if not homeFlag then
+                local function triggerTextBoxFloat()
+                    if inputBox and inputBox.Parent then
+                        pcall(function() inputBox:CaptureFocus() end)
+                    end
+                    if callback then
+                        pcall(function() callback(inputBox.Text, false) end)
+                    end
+                end
+
+                local entry = {
+                    Type = "TextBox",
+                    Label = boxName,
+                    OnTrigger = triggerTextBoxFloat,
+                    GetActiveState = function() return inputBox.Text ~= "" end
+                }
+
+                local wasHold = attachFiveSecondHoldToCreateFloat(container, boxName, homeFlag, function()
+                    createFloatingFromEntry(elementId, entry)
+                end)
+
+                inputBox.Focused:Connect(function()
+                    if wasHold() then
+                        pcall(function() inputBox:ReleaseFocus() end)
+                    end
+                end)
+
                 ElementSnapshots[elementId] = function() return inputBox.Text end
+                registerFloatingSource(elementId, entry)
             end
             applySavedElementState(elementId, homeFlag, function(saved)
                 if type(saved) == "string" then
@@ -2088,7 +2331,7 @@ function NemoZLibrary:CreateWindow(config)
 
             return container
         end
-
+        
         function TabData:CreateParagraph(paragraphTitle, content, forceHome)
             content = tostring(content or "")
             local textBounds = TextService:GetTextSize(content, 13, Enum.Font.Gotham, Vector2.new(300, 10000))
@@ -2534,19 +2777,19 @@ function NemoZLibrary:CreateWindow(config)
         end
     end))
 
-    Close.MouseButton1Click:Connect(function()
+    trackConnection(Close.MouseButton1Click:Connect(function()
         MainWindow.Visible = false
         MiniMainFrame.Visible = true
-    end)
+    end))
     
-    MiniOpenButton.MouseButton1Click:Connect(function()
+    trackConnection(MiniOpenButton.MouseButton1Click:Connect(function()
         MainWindow.Visible = true
         MiniMainFrame.Visible = false
-    end)
+    end))
 
     local isMini = false
     local MainFullSizeRef = {Value = Vector2.new(500, 300)}
-    StatsButton.MouseButton1Click:Connect(function()
+    trackConnection(StatsButton.MouseButton1Click:Connect(function()
         isMini = not isMini
         Sidebar.Visible = not isMini
         PageContainer.Visible = not isMini
@@ -2554,9 +2797,9 @@ function NemoZLibrary:CreateWindow(config)
         tween(MainWindow, 0.25, {
             Size = UDim2.fromOffset(full.X, isMini and 80 or full.Y)
         })
-    end)
+    end))
 
-    HomeButton.MouseButton1Click:Connect(function()
+    trackConnection(HomeButton.MouseButton1Click:Connect(function()
         for _, setter in ipairs(Window.TabSetters) do
             setter(false)
         end
@@ -2564,7 +2807,7 @@ function NemoZLibrary:CreateWindow(config)
             tabPage.Visible = false
         end
         HomePage.Visible = true
-    end)
+    end))
 
     local function clampMiniFramePosition(targetPos)
         return clampGuiPositionToScreen(targetPos, MiniMainFrame.Size)
@@ -2673,6 +2916,12 @@ function NemoZLibrary:CreateWindow(config)
         end))
     end
 
+    -- Full teardown: connections, GUIs, floating buttons and every FeatureGuard
+    function Window:Destroy()
+        if env.NemoZ_Cleanup then pcall(env.NemoZ_Cleanup) end
+        if env.NemoZ_RunAllCleanups then pcall(env.NemoZ_RunAllCleanups) end
+    end
+
     function Window:Toggle()
         if not IntroDone then return end
         local show = not MainWindow.Visible
@@ -2688,6 +2937,11 @@ function NemoZLibrary:CreateWindow(config)
         if loadConfig(true) then
             fireTheme()
             refreshHome()
+            if SaveHistoryEnabled then
+                restoreSavedFloatingButtons(ElementLookup)
+            else
+                destroyAllFloatingButtons()
+            end
         end
     end
     
