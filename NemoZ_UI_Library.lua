@@ -2420,70 +2420,36 @@ function NemoZLibrary:CreateWindow(config)
                     or tostring(imageID)
             end
 
-        function TabData:CreateImage(imageName, imageID, captionText, forceHome)
-            if type(captionText) == "boolean" and forceHome == nil then
-                forceHome = captionText
-                captionText = nil
-            end
-
-            local homeFlag = resolveHome(forceHome)
-            local elementId = makeElementId("Image", imageName)
-            local captionStr = (captionText ~= nil) and tostring(captionText) or ""
-            local hasCaption = captionStr ~= ""
-
-            local baseHeight = 45
-            local totalHeight = hasCaption and (baseHeight * 4) or (baseHeight * 3)
-
-            local holder = createHolder(totalHeight, 10)
-            local container = createSurface(holder, "Frame", {ClipsDescendants = true, Active = true})
-
-            local decorStroke = container:FindFirstChildOfClass("UIStroke")
-            if decorStroke then
-                bindPrimary(decorStroke, "Color", 0.2)
-            end
-
-            local assetId = ""
-            if imageID ~= nil and tostring(imageID) ~= "" then
-                assetId = (type(imageID) == "number" or tostring(imageID):match("^%d+$"))
-                    and ("rbxassetid://" .. tostring(imageID))
-                    or tostring(imageID)
-            end
-
-            local ratio = 2.4
             local captionAreaHeight = hasCaption and 28 or 0
-            local topPad = 8
-            local bottomPad = hasCaption and (captionAreaHeight + 14) or 8
+            local topPad = hasCaption and 8 or 0
+            local bottomPad = hasCaption and (captionAreaHeight + 14) or 0
             local maxImgHeight = math.max(24, totalHeight - topPad - bottomPad)
 
             local imgFrame = new("Frame", container, {
-                AnchorPoint = Vector2.new(0.5, 0),
-                Position = UDim2.new(0.5, 0, 0, topPad),
-                Size = UDim2.fromOffset(maxImgHeight * ratio, maxImgHeight),
+                AnchorPoint = Vector2.new(0.5, hasCaption and 0 or 0.5),
+                Position = hasCaption and UDim2.new(0.5, 0, 0, topPad) or UDim2.new(0.5, 0, 0.5, 0),
+                Size = UDim2.fromOffset(maxImgHeight * 2.5, maxImgHeight),
                 BackgroundColor3 = mix(Theme.Background, -0.35),
                 BorderSizePixel = 0,
                 ClipsDescendants = true,
                 ZIndex = 2
             })
             round(imgFrame, 8)
-            new("UIAspectRatioConstraint", imgFrame, {
-                AspectRatio = ratio,
-                AspectType = Enum.AspectType.ScaleWithParentSize,
-                DominantAxis = Enum.DominantAxis.Height
-            })
 
             local function syncImageFrame()
                 if not imgFrame or not imgFrame.Parent or not container or not container.Parent then
                     return
                 end
-                local availW = math.max(40, container.AbsoluteSize.X - 16)
-                local targetH = math.min(maxImgHeight, availW / ratio)
-                local targetW = targetH * ratio
+                local sideMargin = hasCaption and 16 or 24
+                local availW = math.max(40, container.AbsoluteSize.X - sideMargin)
+                local targetH = math.min(maxImgHeight, availW / 2.5)
+                local targetW = targetH * 2.5
                 imgFrame.Size = UDim2.fromOffset(math.floor(targetW), math.floor(targetH))
             end
 
             syncImageFrame()
             trackConnection(container:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncImageFrame))
-
+            
             local imgStroke = new("UIStroke", imgFrame, {
                 Thickness = 1.5,
                 ApplyStrokeMode = Enum.ApplyStrokeMode.Border
@@ -2515,25 +2481,7 @@ function NemoZLibrary:CreateWindow(config)
                     ZIndex = 3
                 })
             end
-
-            local entry = {
-                Type = "Image",
-                Label = imageName or "Image",
-                Image = imageID,
-                OnTrigger = function() end
-            }
-
-            attachFiveSecondHoldToCreateFloat(container, imageName or "Image", homeFlag, function()
-                createFloatingFromEntry(elementId, entry)
-            end)
-
-            if not homeFlag then
-                registerFloatingSource(elementId, entry)
-            end
-
-            return container
-        end
-        
+            
             local entry = {
                 Type = "Image",
                 Label = imageName or "Image",
