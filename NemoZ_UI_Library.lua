@@ -2579,9 +2579,106 @@ function NemoZLibrary:CreateWindow(config)
 
             onResolved(str)
         end
+
+        function TabData:CreateImage(imageName, imageConnection, captionText, forceHome)
+            local homeFlag = resolveHome(forceHome)
+            local elementId = makeElementId("Image", imageName)
+            local hasCaption = (captionText ~= nil and tostring(captionText) ~= "")
+            local holderHeight = hasCaption and 155 or 132
+
+            local holder = createHolder(holderHeight, 8)
+            local container = createSurface(holder, "Frame", {ClipsDescendants = true})
+
+            local imgAreaHeight = hasCaption and (holderHeight - 34) or (holderHeight - 12)
+            local imageLabel = new("ImageLabel", container, {
+                Size = UDim2.new(1, -12, 0, imgAreaHeight),
+                Position = UDim2.new(0, 6, 0, 6),
+                BackgroundTransparency = 1,
+                Image = "",
+                ScaleType = Enum.ScaleType.Fit,
+                ZIndex = 2
+            })
+            round(imageLabel, 6)
+
+            local captionLabel = nil
+            if hasCaption then
+                captionLabel = new("TextLabel", container, {
+                    Size = UDim2.new(1, -20, 0, 20),
+                    Position = UDim2.new(0, 10, 1, -24),
+                    BackgroundTransparency = 1,
+                    Text = tostring(captionText),
+                    TextColor3 = MUTED,
+                    Font = Enum.Font.Gotham,
+                    TextSize = 11,
+                    TextTruncate = Enum.TextTruncate.AtEnd,
+                    TextXAlignment = Enum.TextXAlignment.Center,
+                    ZIndex = 3
+                })
+            end
+
+            local currentSource = imageConnection
+            local entry = nil
+
+            local function applyImageSource(nextSource)
+                currentSource = nextSource
+                if entry then
+                    entry.Image = currentSource
+                end
+                if nextSource == nil or tostring(nextSource) == "" then
+                    imageLabel.Image = ""
+                    refreshFloatingButtonsForElement(elementId)
+                    return
+                end
+                resolveImageConnection(nextSource, function(resolvedAsset)
+                    if imageLabel and imageLabel.Parent then
+                        imageLabel.Image = resolvedAsset
+                    end
+                    refreshFloatingButtonsForElement(elementId)
+                end)
+            end
+
+            if not homeFlag then
+                entry = {
+                    Type = "Image",
+                    Label = imageName or "Image",
+                    Image = currentSource,
+                    OnTrigger = function() end
+                }
+                attachFiveSecondHoldToCreateFloat(container, imageName or "Image", homeFlag, function()
+                    entry.Image = currentSource
+                    createFloatingFromEntry(elementId, entry)
+                end)
+                registerFloatingSource(elementId, entry)
+            end
+
+            applyImageSource(imageConnection)
+
+            local apiProxy = setmetatable({
+                SetImage = function(_, nextSource, nextCaption)
+                    if nextCaption ~= nil and captionLabel then
+                        captionLabel.Text = tostring(nextCaption)
+                    end
+                    applyImageSource(nextSource)
+                end,
+                SetCaption = function(_, nextCaption)
+                    if captionLabel and nextCaption ~= nil then
+                        captionLabel.Text = tostring(nextCaption)
+                    end
+                end
+            }, {
+                __index = function(_, k)
+                    return container[k]
+                end,
+                __newindex = function(_, k, v)
+                    container[k] = v
+                end
+            })
+
+            return apiProxy
+        end
         
         function TabData:CreateLabel(labelText)
-            local label = new("TextLabel", page, {
+        local label = new("TextLabel", page, {
                 Size = UDim2.new(0.9, 0, 0, 30),
                 BackgroundTransparency = 1,
                 Text = "  " .. labelText,
@@ -2592,7 +2689,7 @@ function NemoZLibrary:CreateWindow(config)
             })
             return label
         end
-
+        
         function TabData:CreateTextBox(boxName, placeholder, callback, forceHome)
             local homeFlag = resolveHome(forceHome)
             local elementId = makeElementId("TextBox", boxName)
