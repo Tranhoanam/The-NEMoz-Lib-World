@@ -644,9 +644,10 @@ function NemoZLibrary:CreateWindow(config)
             Position = clampGuiPositionToScreen(initialPos, buttonSize),
             BackgroundTransparency = 1,
             BorderSizePixel = 0,
-            ClipsDescendants = false
+            ClipsDescendants = false,
+            Visible = not isImageFloat
         })
-
+        
         local floatAura = {}
         if isImageFloat then
             if type(addImageAura) == "function" then
@@ -724,6 +725,9 @@ function NemoZLibrary:CreateWindow(config)
                 nextH = math.clamp(nextH, 1, maxH)
             end
 
+            local hasValidImage = (floatImage.Image ~= "" and srcW > 0 and srcH > 0)
+            floatRoot.Visible = hasValidImage
+
             local nextSize = UDim2.fromOffset(nextW, nextH)
             if lastAppliedW ~= nextW or lastAppliedH ~= nextH then
                 lastAppliedW, lastAppliedH = nextW, nextH
@@ -762,19 +766,23 @@ function NemoZLibrary:CreateWindow(config)
                 currentFloatSrc = src
                 if src == nil or tostring(src) == "" then
                     floatImage.Image = ""
+                    floatRoot.Visible = false
                     fitFloatingImageAspect()
                     return
                 end
                 resolveImageConnection(src, function(resolvedAsset)
-                    if floatImage and floatImage.Parent then
-                        floatImage.Image = resolvedAsset
+                    if floatImage and floatImage.Parent and floatRoot and floatRoot.Parent then
+                        floatImage.Image = resolvedAsset or ""
+                        if floatImage.Image == "" then
+                            floatRoot.Visible = false
+                        end
                         fitFloatingImageAspect()
                     end
                 end)
             end
 
             applyFloatImage(currentFloatSrc)
-        else
+            else
             floatBtn = new("TextButton", floatRoot, {
                 Size = UDim2.new(1, 0, 1, 0),
                 Text = labelText,
@@ -1187,7 +1195,6 @@ function NemoZLibrary:CreateWindow(config)
     end
 
     local function createFloatingFromEntry(elementId, entry)
-        if hasLiveFloatingButton(elementId) then return end
         createCompactFloatingButton({
             ElementId = elementId,
             ElementType = entry.Type,
@@ -1197,7 +1204,7 @@ function NemoZLibrary:CreateWindow(config)
             GetActiveState = entry.GetActiveState
         })
     end
-
+    
     -- Registers a Button/Toggle outside Home so saved floating buttons can be rebuilt for it.
     local function registerFloatingSource(elementId, entry)
         ElementLookup[elementId] = entry
