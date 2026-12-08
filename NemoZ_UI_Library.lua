@@ -626,14 +626,14 @@ function NemoZLibrary:CreateWindow(config)
             measuredWidth = TextService:GetTextSize(labelText, 12, Enum.Font.GothamMedium, Vector2.new(150, 34)).X
         end)
         local BASE_FLOAT_HEIGHT = 34
-        local IMAGE_FLOAT_BASE = math.floor(BASE_FLOAT_HEIGHT * 2.5) -- 85
+        local IMAGE_FLOAT_BASE = BASE_FLOAT_HEIGHT * 3 -- 102 (gấp 3 lần)
         local width = math.clamp(math.floor(measuredWidth + 22), 70, 114)
         local height = BASE_FLOAT_HEIGHT
         if isImageFloat then
             width, height = IMAGE_FLOAT_BASE, IMAGE_FLOAT_BASE
         end
         local buttonSize = UDim2.fromOffset(width, height)
-
+        
         -- Root holder: carries position/size and the aura; the button sits on top of the aura
         local floatRoot = new("Frame", floatGui, {
             Size = buttonSize,
@@ -690,19 +690,27 @@ function NemoZLibrary:CreateWindow(config)
             local rect = floatImage.ImageRectSize
             local aspect = 1
             if rect.X > 0 and rect.Y > 0 then
-                aspect = math.clamp(rect.X / rect.Y, 0.45, 2.2)
+                -- Lấy đúng tỷ lệ gốc X / Y của ảnh để nút nổi kéo giãn theo tỷ lệ ảnh
+                aspect = math.clamp(rect.X / rect.Y, 0.35, 3.0)
             end
+
+            -- Cạnh lớn nhất = IMAGE_FLOAT_BASE (102), cạnh còn lại tính theo đúng tỷ lệ ảnh
             local nextW, nextH
             if aspect >= 1 then
                 nextW = IMAGE_FLOAT_BASE
-                nextH = math.max(52, math.floor(IMAGE_FLOAT_BASE / aspect))
+                nextH = math.max(40, math.floor(IMAGE_FLOAT_BASE / aspect))
             else
                 nextH = IMAGE_FLOAT_BASE
-                nextW = math.max(52, math.floor(IMAGE_FLOAT_BASE * aspect))
+                nextW = math.max(40, math.floor(IMAGE_FLOAT_BASE * aspect))
             end
+
             local nextSize = UDim2.fromOffset(nextW, nextH)
             floatRoot.Size = nextSize
             floatRoot.Position = clampGuiPositionToScreen(floatRoot.Position, nextSize)
+
+            -- Ảnh lấp đầy nút nổi (chừa padding 4px mỗi bên) theo đúng kích thước mới của nút
+            floatImage.Size = UDim2.new(1, -8, 1, -8)
+            floatImage.Position = UDim2.new(0, 4, 0, 4)
         end
 
         if isImageFloat then
@@ -716,7 +724,10 @@ function NemoZLibrary:CreateWindow(config)
             })
             round(floatImage, 6)
             floatImage:GetPropertyChangedSignal("ImageRectSize"):Connect(fitFloatingImageAspect)
-
+            floatImage:GetPropertyChangedSignal("Image"):Connect(function()
+                task.defer(fitFloatingImageAspect)
+            end)
+            
             local currentFloatSrc = spec.Image
             local function applyFloatImage(src)
                 currentFloatSrc = src
