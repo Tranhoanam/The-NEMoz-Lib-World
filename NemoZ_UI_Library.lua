@@ -504,6 +504,96 @@ function NemoZLibrary:CreateWindow(config)
         FloatingButtonRegistry = {}
     end
 
+    local function resolveImageConnection(rawInput, onResolved)
+        if rawInput == nil then
+            onResolved("")
+            return
+        end
+
+        local str = tostring(rawInput):match("^%s*(.-)%s*$")
+        if str == "" then
+            onResolved("")
+            return
+        end
+
+        if type(rawInput) == "number" or str:match("^%d+$") then
+            onResolved("rbxassetid://" .. str)
+            return
+        end
+
+        if str:lower():sub(1, 13) == "rbxassetid://" then
+            onResolved(str)
+            return
+        end
+
+        if str:lower():match("^https?://") then
+            onResolved("")
+
+            task.spawn(function()
+                if isSessionStale() then return end
+
+                local candidates = {str}
+                local stripped = str:match("^(.-)%?")
+                if stripped and stripped ~= "" and stripped ~= str then
+                    table.insert(candidates, stripped)
+                end
+
+                local bytes = nil
+                local chosenUrl = str
+
+                for _, candidateUrl in ipairs(candidates) do
+                    local ok, body = pcall(function()
+                        if game.HttpGet then
+                            return game:HttpGet(candidateUrl)
+                        end
+                        local reqFn = (syn and syn.request) or (http and http.request) or request or http_request
+                        if reqFn then
+                            local res = reqFn({Url = candidateUrl, Method = "GET"})
+                            if type(res) == "table" and res.StatusCode and (res.StatusCode < 200 or res.StatusCode >= 300) then
+                                return nil
+                            end
+                            return type(res) == "table" and res.Body or nil
+                        end
+                        return nil
+                    end)
+
+                    if ok and type(body) == "string" and #body > 0 then
+                        bytes = body
+                        chosenUrl = candidateUrl
+                        break
+                    end
+                end
+
+                if not bytes or isSessionStale() then
+                    return
+                end
+
+                local ext = chosenUrl:lower():match("%.([a-z0-9]+)([%?#].*)?$")
+                if ext ~= "png" and ext ~= "jpg" and ext ~= "jpeg" then
+                    if bytes:sub(1, 8) == "\137PNG\r\n\26\n" then
+                        ext = "png"
+                    else
+                        ext = "jpg"
+                    end
+                end
+
+                if writefile and getcustomasset then
+                    local fileName = string.format("NemoZ_Img_%s.%s", tostring(os.clock()):gsub("%.", "_"), ext)
+                    local okWrite = pcall(writefile, fileName, bytes)
+                    if okWrite then
+                        local okAsset, assetUri = pcall(getcustomasset, fileName)
+                        if okAsset and type(assetUri) == "string" and assetUri ~= "" and not isSessionStale() then
+                            onResolved(assetUri)
+                        end
+                    end
+                end
+            end)
+            return
+        end
+
+        onResolved(str)
+    end
+
     local function createCompactFloatingButton(spec)
         local labelText = spec.Label or "Action"
         local onTrigger = spec.OnTrigger
@@ -517,7 +607,7 @@ function NemoZLibrary:CreateWindow(config)
                 and ("rbxassetid://" .. tostring(spec.Image))
                 or tostring(spec.Image)
         end
-
+        
         local floatGui = TargetParent:FindFirstChild("NemoZ_FloatingGui") or new("ScreenGui", TargetParent, {
             Name = "NemoZ_FloatingGui",
             IgnoreGuiInset = true,
@@ -572,9 +662,10 @@ function NemoZLibrary:CreateWindow(config)
         })
         round(floatBtn, isImageFloat and 9 or 7)
 
+        local floatImage = nil
         if isImageFloat then
             -- Floating image keeps its natural ratio (Fit), no caption
-            local floatImage = new("ImageLabel", floatBtn, {
+            floatImage = new("ImageLabel", floatBtn, {
                 Size = UDim2.new(1, -8, 1, -8),
                 Position = UDim2.new(0, 4, 0, 4),
                 BackgroundTransparency = 1,
@@ -583,8 +674,16 @@ function NemoZLibrary:CreateWindow(config)
                 ZIndex = 3
             })
             round(floatImage, 6)
-        end
 
+            if spec.Image ~= nil and tostring(spec.Image) ~= "" then
+                resolveImageConnection(spec.Image, function(resolvedAsset)
+                    if floatImage and floatImage.Parent then
+                        floatImage.Image = resolvedAsset
+                    end
+                end)
+            end
+        end
+        
         local inlineBox = nil
         if elementType == "TextBox" then
             inlineBox = new("TextBox", floatRoot, {
@@ -2391,112 +2490,94 @@ function NemoZLibrary:CreateWindow(config)
             return container
         end
 
-        function TabData:CreateImage(imageName, imageID, captionText, forceHome)
-            if type(captionText) == "boolean" and forceHome == nil then
-                forceHome = captionText
-                captionText = nil
+        local function resolveImageConnection(rawInput, onResolved)
+            if rawInput == nil then
+                onResolved("")
+                return
             end
 
-            local homeFlag = resolveHome(forceHome)
-            local elementId = makeElementId("Image", imageName)
-            local captionStr = (captionText ~= nil) and tostring(captionText) or ""
-            local hasCaption = captionStr ~= ""
-
-            local baseHeight = 45
-            local totalHeight = hasCaption and (baseHeight * 4) or (baseHeight * 3)
-
-            local holder = createHolder(totalHeight, 10)
-            local container = createSurface(holder, "Frame", {ClipsDescendants = true, Active = true})
-
-            local decorStroke = container:FindFirstChildOfClass("UIStroke")
-            if decorStroke then
-                bindPrimary(decorStroke, "Color", 0.2)
+            local str = tostring(rawInput):match("^%s*(.-)%s*$")
+            if str == "" then
+                onResolved("")
+                return
             end
 
-            local assetId = ""
-            if imageID ~= nil and tostring(imageID) ~= "" then
-                assetId = (type(imageID) == "number" or tostring(imageID):match("^%d+$"))
-                    and ("rbxassetid://" .. tostring(imageID))
-                    or tostring(imageID)
+            if type(rawInput) == "number" or str:match("^%d+$") then
+                onResolved("rbxassetid://" .. str)
+                return
             end
 
-            local captionAreaHeight = hasCaption and 28 or 0
-            local topPad = hasCaption and 8 or 0
-            local maxImgHeight = 138
-            local sideMargin = 24
-
-            local imgFrame = new("Frame", container, {
-                AnchorPoint = Vector2.new(0.5, hasCaption and 0 or 0.5),
-                Position = hasCaption and UDim2.new(0.5, 0, 0, topPad) or UDim2.new(0.5, 0, 0.5, 0),
-                Size = UDim2.fromOffset(maxImgHeight * 2.5, maxImgHeight),
-                BackgroundColor3 = mix(Theme.Background, -0.35),
-                BorderSizePixel = 0,
-                ClipsDescendants = true,
-                ZIndex = 2
-            })
-            round(imgFrame, 8)
-
-            local function syncImageFrame()
-                if not imgFrame or not imgFrame.Parent or not container or not container.Parent then
-                    return
-                end
-                local availW = math.max(40, container.AbsoluteSize.X - sideMargin)
-                local targetH = math.min(maxImgHeight, availW / 2.5)
-                local targetW = targetH * 2.5
-                imgFrame.Size = UDim2.fromOffset(math.floor(targetW), math.floor(targetH))
-            end
-            
-            syncImageFrame()
-            trackConnection(container:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncImageFrame))
-            
-            local imgStroke = new("UIStroke", imgFrame, {
-                Thickness = 1.5,
-                ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-            })
-            bindPrimary(imgStroke, "Color", 0.25)
-
-            local imgLabel = new("ImageLabel", imgFrame, {
-                Size = UDim2.new(1, 0, 1, 0),
-                BackgroundTransparency = 1,
-                Image = assetId,
-                ScaleType = Enum.ScaleType.Stretch,
-                ZIndex = 3
-            })
-            round(imgLabel, 8)
-
-            if hasCaption then
-                new("TextLabel", container, {
-                    Size = UDim2.new(1, -20, 0, captionAreaHeight),
-                    Position = UDim2.new(0.5, 0, 1, -6),
-                    AnchorPoint = Vector2.new(0.5, 1),
-                    BackgroundTransparency = 1,
-                    Text = captionStr,
-                    TextColor3 = MUTED,
-                    Font = Enum.Font.GothamMedium,
-                    TextSize = 12,
-                    TextWrapped = true,
-                    TextXAlignment = Enum.TextXAlignment.Center,
-                    TextYAlignment = Enum.TextYAlignment.Center,
-                    ZIndex = 3
-                })
-            end
-            
-            local entry = {
-                Type = "Image",
-                Label = imageName or "Image",
-                Image = imageID,
-                OnTrigger = function() end
-            }
-
-            attachFiveSecondHoldToCreateFloat(container, imageName or "Image", homeFlag, function()
-                createFloatingFromEntry(elementId, entry)
-            end)
-
-            if not homeFlag then
-                registerFloatingSource(elementId, entry)
+            if str:lower():sub(1, 13) == "rbxassetid://" then
+                onResolved(str)
+                return
             end
 
-            return container
+            if str:lower():match("^https?://") then
+                onResolved("")
+
+                task.spawn(function()
+                    if isSessionStale() then return end
+
+                    local candidates = {str}
+                    local stripped = str:match("^(.-)%?")
+                    if stripped and stripped ~= "" and stripped ~= str then
+                        table.insert(candidates, stripped)
+                    end
+
+                    local bytes = nil
+                    local chosenUrl = str
+
+                    for _, candidateUrl in ipairs(candidates) do
+                        local ok, body = pcall(function()
+                            if game.HttpGet then
+                                return game:HttpGet(candidateUrl)
+                            end
+                            local reqFn = (syn and syn.request) or (http and http.request) or request or http_request
+                            if reqFn then
+                                local res = reqFn({Url = candidateUrl, Method = "GET"})
+                                if type(res) == "table" and res.StatusCode and (res.StatusCode < 200 or res.StatusCode >= 300) then
+                                    return nil
+                                end
+                                return type(res) == "table" and res.Body or nil
+                            end
+                            return nil
+                        end)
+
+                        if ok and type(body) == "string" and #body > 0 then
+                            bytes = body
+                            chosenUrl = candidateUrl
+                            break
+                        end
+                    end
+
+                    if not bytes or isSessionStale() then
+                        return
+                    end
+
+                    local ext = chosenUrl:lower():match("%.([a-z0-9]+)([%?#].*)?$")
+                    if ext ~= "png" and ext ~= "jpg" and ext ~= "jpeg" then
+                        if bytes:sub(1, 8) == "\137PNG\r\n\26\n" then
+                            ext = "png"
+                        else
+                            ext = "jpg"
+                        end
+                    end
+
+                    if writefile and getcustomasset then
+                        local fileName = string.format("NemoZ_Img_%s.%s", tostring(os.clock()):gsub("%.", "_"), ext)
+                        local okWrite = pcall(writefile, fileName, bytes)
+                        if okWrite then
+                            local okAsset, assetUri = pcall(getcustomasset, fileName)
+                            if okAsset and type(assetUri) == "string" and assetUri ~= "" and not isSessionStale() then
+                                onResolved(assetUri)
+                            end
+                        end
+                    end
+                end)
+                return
+            end
+
+            onResolved(str)
         end
         
         function TabData:CreateLabel(labelText)
