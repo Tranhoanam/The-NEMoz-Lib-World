@@ -630,11 +630,11 @@ function NemoZLibrary:CreateWindow(config)
             measuredWidth = TextService:GetTextSize(labelText, 12, Enum.Font.GothamMedium, Vector2.new(150, 34)).X
         end)
         local BASE_FLOAT_HEIGHT = 34
-        local IMAGE_FLOAT_BASE = BASE_FLOAT_HEIGHT * 3 -- 102 (gấp 3 lần)
+        local IMAGE_FLOAT_MAX = 222
         local width = math.clamp(math.floor(measuredWidth + 22), 70, 114)
         local height = BASE_FLOAT_HEIGHT
         if isImageFloat then
-            width, height = IMAGE_FLOAT_BASE, IMAGE_FLOAT_BASE
+            width, height = IMAGE_FLOAT_MAX, IMAGE_FLOAT_MAX
         end
         local buttonSize = UDim2.fromOffset(width, height)
         
@@ -677,52 +677,66 @@ function NemoZLibrary:CreateWindow(config)
         local floatImage = nil
         local floatBtn = nil
         local hitTarget = nil
+        local floatConns = {}
         local lastAppliedW, lastAppliedH = nil, nil
+        
+        local function resolveMaxBoxSize()
+            local vp = getViewportSize()
+            local boundW = math.max(1, math.min(IMAGE_FLOAT_MAX, vp.X - 16))
+            local boundH = math.max(1, math.min(IMAGE_FLOAT_MAX, vp.Y - 16))
+            return boundW, boundH
+        end
+
+        local function inspectImageDimensions(imgObj)
+            if not imgObj then
+                return 0, 0, 1
+            end
+            local rect = imgObj.ImageRectSize
+            local w = (rect and rect.X > 0) and rect.X or 0
+            local h = (rect and rect.Y > 0) and rect.Y or 0
+            local aspect = (w > 0 and h > 0) and (w / h) or 1
+            return w, h, aspect
+        end
 
         local function fitFloatingImageAspect()
             if not (isImageFloat and floatImage and floatImage.Parent and floatRoot and floatRoot.Parent) then return end
-            local rect = floatImage.ImageRectSize
-            local vp = getViewportSize()
-            local maxW = math.max(IMAGE_FLOAT_BASE, vp.X - 24)
-            local maxH = math.max(IMAGE_FLOAT_BASE, vp.Y - 24)
+            local maxW, maxH = resolveMaxBoxSize()
+            local srcW, srcH, aspect = inspectImageDimensions(floatImage)
 
-            -- Bắt đầu từ khung 1:1 = IMAGE_FLOAT_BASE (102)
-            local nextW, nextH = IMAGE_FLOAT_BASE, IMAGE_FLOAT_BASE
-
-            if rect.X > 0 and rect.Y > 0 then
-                local aspect = rect.X / rect.Y -- Tỷ lệ gốc (vd: 3:1 -> 3, 1:5 -> 0.2)
+            local nextW, nextH = maxW, maxH
+            if srcW > 0 and srcH > 0 then
                 if aspect >= 1 then
-                    nextH = IMAGE_FLOAT_BASE
-                    nextW = math.floor(IMAGE_FLOAT_BASE * aspect)
-                    if nextW > maxW then
-                        nextW = maxW
-                        nextH = math.max(24, math.floor(nextW / aspect))
-                    end
-                else
-                    nextW = IMAGE_FLOAT_BASE
-                    nextH = math.floor(IMAGE_FLOAT_BASE / aspect)
+                    nextW = maxW
+                    nextH = math.floor(nextW / aspect + 0.5)
                     if nextH > maxH then
                         nextH = maxH
-                        nextW = math.max(24, math.floor(nextH * aspect))
+                        nextW = math.floor(nextH * aspect + 0.5)
+                    end
+                else
+                    nextH = maxH
+                    nextW = math.floor(nextH * aspect + 0.5)
+                    if nextW > maxW then
+                        nextW = maxW
+                        nextH = math.floor(nextW / aspect + 0.5)
                     end
                 end
+                nextW = math.clamp(nextW, 1, maxW)
+                nextH = math.clamp(nextH, 1, maxH)
             end
 
             local nextSize = UDim2.fromOffset(nextW, nextH)
             if lastAppliedW ~= nextW or lastAppliedH ~= nextH then
                 lastAppliedW, lastAppliedH = nextW, nextH
                 floatRoot.Size = nextSize
-                -- Chỉ clamp vị trí khi không đang kéo để tránh giật vị trí tay kéo
                 if not floatDragging then
                     floatRoot.Position = clampGuiPositionToScreen(floatRoot.Position, nextSize)
                 end
             end
 
-            -- Ảnh nổi full khung, giữ đúng tỷ lệ gốc không kéo giãn méo ảnh
             floatImage.Size = UDim2.new(1, 0, 1, 0)
             floatImage.Position = UDim2.new(0, 0, 0, 0)
         end
-
+        
         if isImageFloat then
             -- Bỏ nút nổi (floatBtn), dùng trực tiếp ảnh nổi có góc tròn + aura bao quanh
             floatImage = new("ImageLabel", floatRoot, {
@@ -738,11 +752,11 @@ function NemoZLibrary:CreateWindow(config)
             round(floatImage, 10)
             hitTarget = floatImage
 
-            floatImage:GetPropertyChangedSignal("ImageRectSize"):Connect(fitFloatingImageAspect)
-            floatImage:GetPropertyChangedSignal("Image"):Connect(function()
+            floatConns[#floatConns + 1] = floatImage:GetPropertyChangedSignal("ImageRectSize"):Connect(fitFloatingImageAspect)
+            floatConns[#floatConns + 1] = floatImage:GetPropertyChangedSignal("Image"):Connect(function()
                 task.defer(fitFloatingImageAspect)
             end)
-
+            
             local currentFloatSrc = spec.Image
             local function applyFloatImage(src)
                 currentFloatSrc = src
@@ -778,7 +792,7 @@ function NemoZLibrary:CreateWindow(config)
         end
         
         local inlineBox = nil
-        if elementType == "TextBox" then
+        if elementType == "TextBox" and not isImageFloat then
             inlineBox = new("TextBox", floatRoot, {
                 Size = UDim2.new(1, -12, 1, 0),
                 Position = UDim2.new(0, 6, 0, 0),
@@ -795,7 +809,7 @@ function NemoZLibrary:CreateWindow(config)
                 ZIndex = 5
             })
         end
-
+        
         local stroke = nil
         if not isImageFloat and hitTarget then
             stroke = new("UIStroke", hitTarget, {
@@ -818,6 +832,10 @@ function NemoZLibrary:CreateWindow(config)
         local currentTypedText = ""
 
         local function resizeFloatToContent(textToMeasure)
+            if isImageFloat then
+                fitFloatingImageAspect()
+                return
+            end
             if not floatRoot or not floatRoot.Parent then return end
             local displayStr = (textToMeasure and textToMeasure ~= "") and textToMeasure or labelText
             local measuredX = 0
@@ -834,7 +852,7 @@ function NemoZLibrary:CreateWindow(config)
             floatRoot.Size = nextSize
             floatRoot.Position = clampGuiPositionToScreen(floatRoot.Position, nextSize)
         end
-
+        
         local function syncTextBoxDisplay(newText, editing)
             if elementType ~= "TextBox" then return end
             if newText ~= nil then
@@ -1013,9 +1031,8 @@ function NemoZLibrary:CreateWindow(config)
             end)
         end
 
-        local floatConns = {}
         floatConns[#floatConns + 1] = trackConnection(UserInputService.InputChanged:Connect(function(input)
-            if isSessionStale() then return end
+        if isSessionStale() then return end
             if not (floatDragging and floatRoot.Parent and dragStartPos and isMove(input)) then return end
             local delta = input.Position - dragStartPos
             if delta.Magnitude > 8 then
@@ -3272,10 +3289,11 @@ function NemoZLibrary:CreateWindow(config)
     trackConnection(UserInputService.InputEnded:Connect(function(input)
         if isSessionStale() then return end
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            mainDragging = false
             dragging = false
         end
     end))
-
+    
     trackConnection(Close.MouseButton1Click:Connect(function()
         MainWindow.Visible = false
         MiniMainFrame.Visible = true
