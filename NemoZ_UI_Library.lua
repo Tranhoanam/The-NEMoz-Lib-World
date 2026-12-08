@@ -504,6 +504,64 @@ function NemoZLibrary:CreateWindow(config)
         FloatingButtonRegistry = {}
     end
 
+    -- Aura helpers must be declared before createCompactFloatingButton uses them
+    local function addAura(parent, radius, extras, transparencies, owner)
+        local gradients = {}
+        for index = #extras, 1, -1 do
+            local extra = extras[index]
+            local layer = new("Frame", parent, {
+                Name = "Aura" .. index,
+                Size = UDim2.new(1, extra * 2, 1, extra * 2),
+                Position = UDim2.new(0, -extra, 0, -extra),
+                BackgroundColor3 = WHITE,
+                BackgroundTransparency = transparencies[index],
+                BorderSizePixel = 0,
+                Active = false
+            })
+            round(layer, radius + extra)
+            local gradient = new("UIGradient", layer, {Rotation = 45 + index * 20})
+            onTheme(function()
+                gradient.Color = ColorSequence.new({
+                    ColorSequenceKeypoint.new(0, mix(Theme.Primary, 0.35)),
+                    ColorSequenceKeypoint.new(0.5, Theme.Primary),
+                    ColorSequenceKeypoint.new(1, mix(Theme.Primary, -0.35))
+                })
+            end, owner)
+            table.insert(gradients, gradient)
+        end
+        return gradients
+    end
+
+    local function addImageAura(parent, radius, owner)
+        local auraExtras = {4, 8}
+        local auraTrans = {0.65, 0.86}
+        local gradients = {}
+        for index = #auraExtras, 1, -1 do
+            local extra = auraExtras[index]
+            local layer = new("Frame", parent, {
+                Name = "ImageAura" .. index,
+                Size = UDim2.new(1, extra * 2, 1, extra * 2),
+                Position = UDim2.new(0, -extra, 0, -extra),
+                BackgroundColor3 = WHITE,
+                BackgroundTransparency = auraTrans[index],
+                BorderSizePixel = 0,
+                Active = false,
+                ZIndex = 1
+            })
+            round(layer, radius + extra)
+            local gradient = new("UIGradient", layer, {Rotation = 45 + index * 20})
+            onTheme(function()
+                gradient.Color = ColorSequence.new({
+                    ColorSequenceKeypoint.new(0, mix(Theme.Primary, 0.35)),
+                    ColorSequenceKeypoint.new(0.5, Theme.Primary),
+                    ColorSequenceKeypoint.new(1, mix(Theme.Primary, -0.35))
+                })
+            end, owner)
+            table.insert(gradients, gradient)
+        end
+        return gradients
+    end
+    
     local function resolveImageConnection(rawInput, onResolved)
         if rawInput == nil then
             onResolved("")
@@ -638,7 +696,7 @@ function NemoZLibrary:CreateWindow(config)
         end
         local buttonSize = UDim2.fromOffset(width, height)
         
-        -- Root holder: carries position/size and the aura; the button sits on top of the aura
+        -- Root holder: carries position/size and the aura; the button/image sits on top of the aura
         local floatRoot = new("Frame", floatGui, {
             Size = buttonSize,
             Position = clampGuiPositionToScreen(initialPos, buttonSize),
@@ -646,147 +704,81 @@ function NemoZLibrary:CreateWindow(config)
             BorderSizePixel = 0,
             ClipsDescendants = false
         })
-                    local hasValidImage = (floatImage.Image ~= "" and srcW > 0 and srcH > 0)
-            floatRoot.Visible = hasValidImage
 
-            local nextSize = UDim2.fromOffset(nextW, nextH)
-            if lastAppliedW ~= nextW or lastAppliedH ~= nextH then
-                lastAppliedW, lastAppliedH = nextW, nextH
-                floatRoot.Size = nextSize
-                if not floatDragging then
-                    floatRoot.Position = clampGuiPositionToScreen(floatRoot.Position, nextSize)
-                end
-            end
-
-            floatImage.Size = UDim2.new(1, 0, 1, 0)
-            floatImage.Position = UDim2.new(0, 0, 0, 0)
-        end
-        
-        if isImageFloat then
-            -- Bỏ nút nổi (floatBtn), dùng trực tiếp ảnh nổi có góc tròn + aura bao quanh
-            floatImage = new("ImageLabel", floatRoot, {
-                Size = UDim2.new(1, 0, 1, 0),
-                Position = UDim2.new(0, 0, 0, 0),
-                BackgroundTransparency = 1,
-                Image = imageAsset,
-                ScaleType = Enum.ScaleType.Fit,
-                ClipsDescendants = true,
-                Active = true,
-                ZIndex = 3
-            })
-            round(floatImage, 10)
-            hitTarget = floatImage
-
-            floatConns[#floatConns + 1] = floatImage:GetPropertyChangedSignal("ImageRectSize"):Connect(fitFloatingImageAspect)
-            floatConns[#floatConns + 1] = floatImage:GetPropertyChangedSignal("Image"):Connect(function()
-                task.defer(fitFloatingImageAspect)
-            end)
-            
-            local currentFloatSrc = spec.Image
-            local function applyFloatImage(src)
-                currentFloatSrc = src
-                if src == nil or tostring(src) == "" then
-                    floatImage.Image = ""
-                    floatRoot.Visible = false
-                    fitFloatingImageAspect()
-                    return
-                end
-                resolveImageConnection(src, function(resolvedAsset)
-                    if floatImage and floatImage.Parent and floatRoot and floatRoot.Parent then
-                        floatImage.Image = resolvedAsset or ""
-                        if floatImage.Image == "" then
-                            floatRoot.Visible = false
-                        end
-                        fitFloatingImageAspect()
-                    end
-                end)
-            end
-
-            applyFloatImage(currentFloatSrc)
-            
         local floatAura = {}
         if isImageFloat then
-            if type(addImageAura) == "function" then
-                local ok, res = pcall(addImageAura, floatRoot, 10, floatRoot)
-                if ok and type(res) == "table" then
-                    floatAura = res
-                end
+            local ok, res = pcall(addImageAura, floatRoot, 10, floatRoot)
+            if ok and type(res) == "table" then
+                floatAura = res
             end
-            if #floatAura == 0 and type(addAura) == "function" then
+            if #floatAura == 0 then
                 local okFallback, resFallback = pcall(addAura, floatRoot, 8, {4, 8}, {0.65, 0.86}, floatRoot)
                 if okFallback and type(resFallback) == "table" then
                     floatAura = resFallback
                 end
             end
         else
-            if type(addAura) == "function" then
-                local ok, res = pcall(addAura, floatRoot, 7, COMPONENT_EXTRAS, COMPONENT_TRANSPARENCY, floatRoot)
-                if ok and type(res) == "table" then
-                    floatAura = res
-                end
+            local ok, res = pcall(addAura, floatRoot, 7, COMPONENT_EXTRAS, COMPONENT_TRANSPARENCY, floatRoot)
+            if ok and type(res) == "table" then
+                floatAura = res
             end
         end
-        
+
         local auraRecord = {Root = floatRoot, Gradients = floatAura}
         table.insert(AllFloatingAuras, auraRecord)
 
+        -- Declare everything first, then define the functions that use it, then create the objects
         local floatDragging = false
         local floatImage = nil
         local floatBtn = nil
         local hitTarget = nil
         local floatConns = {}
         local lastAppliedW, lastAppliedH = nil, nil
-        
-        local function resolveMaxBoxSize()
-            local vp = getViewportSize()
-            local boundW = math.max(1, math.min(IMAGE_FLOAT_MAX, vp.X - 16))
-            local boundH = math.max(1, math.min(IMAGE_FLOAT_MAX, vp.Y - 16))
-            return boundW, boundH
-        end
 
         local function inspectImageDimensions(imgObj)
             if not imgObj then
                 return 0, 0, 1
             end
-            local rect = imgObj.ImageRectSize
-            local w = (rect and rect.X > 0) and rect.X or 0
-            local h = (rect and rect.Y > 0) and rect.Y or 0
+            local w, h = 0, 0
+            -- ContentImageSize is the loaded image size; ImageRectSize is only a crop rectangle
+            local okContent, content = pcall(function() return imgObj.ContentImageSize end)
+            if okContent and typeof(content) == "Vector2" and content.X > 0 and content.Y > 0 then
+                w, h = content.X, content.Y
+            else
+                local rect = imgObj.ImageRectSize
+                if rect and rect.X > 0 and rect.Y > 0 then
+                    w, h = rect.X, rect.Y
+                end
+            end
             local aspect = (w > 0 and h > 0) and (w / h) or 1
             return w, h, aspect
         end
 
         local function fitFloatingImageAspect()
             if not (isImageFloat and floatImage and floatImage.Parent and floatRoot and floatRoot.Parent) then return end
-            local maxW, maxH = resolveMaxBoxSize()
+
+            local vp = getViewportSize()
+            local maxW = math.max(1, math.min(IMAGE_FLOAT_MAX, vp.X - 16))
+            local maxH = math.max(1, math.min(IMAGE_FLOAT_MAX, vp.Y - 16))
             local srcW, srcH, aspect = inspectImageDimensions(floatImage)
 
             local nextW, nextH = maxW, maxH
             if srcW > 0 and srcH > 0 then
                 if aspect >= 1 then
                     nextW = maxW
-                    nextH = math.floor(nextW / aspect + 0.5)
-                    if nextH > maxH then
-                        nextH = maxH
-                        nextW = math.floor(nextH * aspect + 0.5)
-                    end
+                    nextH = math.clamp(math.floor(nextW / aspect + 0.5), 1, maxH)
                 else
                     nextH = maxH
-                    nextW = math.floor(nextH * aspect + 0.5)
-                    if nextW > maxW then
-                        nextW = maxW
-                        nextH = math.floor(nextW / aspect + 0.5)
-                    end
+                    nextW = math.clamp(math.floor(nextH * aspect + 0.5), 1, maxW)
                 end
-                nextW = math.clamp(nextW, 1, maxW)
-                nextH = math.clamp(nextH, 1, maxH)
             end
 
-            local hasValidImage = (floatImage.Image ~= "" and srcW > 0 and srcH > 0)
-            floatRoot.Visible = hasValidImage
+            -- Hidden only while there is no image source at all (size info may arrive later)
+            floatRoot.Visible = (floatImage.Image ~= "")
 
-            local nextSize = UDim2.fromOffset(nextW, nextH)
             if lastAppliedW ~= nextW or lastAppliedH ~= nextH then
                 lastAppliedW, lastAppliedH = nextW, nextH
+                local nextSize = UDim2.fromOffset(nextW, nextH)
                 floatRoot.Size = nextSize
                 if not floatDragging then
                     floatRoot.Position = clampGuiPositionToScreen(floatRoot.Position, nextSize)
@@ -796,14 +788,13 @@ function NemoZLibrary:CreateWindow(config)
             floatImage.Size = UDim2.new(1, 0, 1, 0)
             floatImage.Position = UDim2.new(0, 0, 0, 0)
         end
-        
+
         if isImageFloat then
-            -- Bỏ nút nổi (floatBtn), dùng trực tiếp ảnh nổi có góc tròn + aura bao quanh
             floatImage = new("ImageLabel", floatRoot, {
                 Size = UDim2.new(1, 0, 1, 0),
                 Position = UDim2.new(0, 0, 0, 0),
                 BackgroundTransparency = 1,
-                Image = imageAsset,
+                Image = "",
                 ScaleType = Enum.ScaleType.Fit,
                 ClipsDescendants = true,
                 Active = true,
@@ -816,29 +807,33 @@ function NemoZLibrary:CreateWindow(config)
             floatConns[#floatConns + 1] = floatImage:GetPropertyChangedSignal("Image"):Connect(function()
                 task.defer(fitFloatingImageAspect)
             end)
-            
-            local currentFloatSrc = spec.Image
-            local function applyFloatImage(src)
-                currentFloatSrc = src
-                if src == nil or tostring(src) == "" then
-                    floatImage.Image = ""
-                    floatRoot.Visible = false
-                    fitFloatingImageAspect()
-                    return
-                end
-                resolveImageConnection(src, function(resolvedAsset)
+            pcall(function()
+                floatConns[#floatConns + 1] = floatImage:GetPropertyChangedSignal("ContentImageSize"):Connect(fitFloatingImageAspect)
+            end)
+
+            if spec.Image == nil or tostring(spec.Image) == "" then
+                floatRoot.Visible = false
+            else
+                resolveImageConnection(spec.Image, function(resolvedAsset)
                     if floatImage and floatImage.Parent and floatRoot and floatRoot.Parent then
                         floatImage.Image = resolvedAsset or ""
-                        if floatImage.Image == "" then
-                            floatRoot.Visible = false
-                        end
                         fitFloatingImageAspect()
+                        -- Fallback poll in case ContentImageSize has no change signal here
+                        task.spawn(function()
+                            for _ = 1, 20 do
+                                if isSessionStale() or not (floatImage and floatImage.Parent) then return end
+                                local w = inspectImageDimensions(floatImage)
+                                if w > 0 then
+                                    fitFloatingImageAspect()
+                                    return
+                                end
+                                task.wait(0.25)
+                            end
+                        end)
                     end
                 end)
             end
-
-            applyFloatImage(currentFloatSrc)
-            else
+        else
             floatBtn = new("TextButton", floatRoot, {
                 Size = UDim2.new(1, 0, 1, 0),
                 Text = labelText,
@@ -849,12 +844,13 @@ function NemoZLibrary:CreateWindow(config)
                 BorderSizePixel = 0,
                 AutoButtonColor = false,
                 Active = true,
+                ClipsDescendants = false,
                 ZIndex = 2
             })
             round(floatBtn, 7)
             hitTarget = floatBtn
         end
-        
+
         local inlineBox = nil
         if elementType == "TextBox" and not isImageFloat then
             inlineBox = new("TextBox", floatRoot, {
@@ -1286,63 +1282,6 @@ function NemoZLibrary:CreateWindow(config)
         end
     end
 
-    local function addAura(parent, radius, extras, transparencies, owner)
-        local gradients = {}
-        for index = #extras, 1, -1 do
-            local extra = extras[index]
-            local layer = new("Frame", parent, {
-                Name = "Aura" .. index,
-                Size = UDim2.new(1, extra * 2, 1, extra * 2),
-                Position = UDim2.new(0, -extra, 0, -extra),
-                BackgroundColor3 = WHITE,
-                BackgroundTransparency = transparencies[index],
-                BorderSizePixel = 0,
-                Active = false
-            })
-            round(layer, radius + extra)
-            local gradient = new("UIGradient", layer, {Rotation = 45 + index * 20})
-            onTheme(function()
-                gradient.Color = ColorSequence.new({
-                    ColorSequenceKeypoint.new(0, mix(Theme.Primary, 0.35)),
-                    ColorSequenceKeypoint.new(0.5, Theme.Primary),
-                    ColorSequenceKeypoint.new(1, mix(Theme.Primary, -0.35))
-                })
-            end, owner)
-            table.insert(gradients, gradient)
-        end
-        return gradients
-    end
-
-    local function addImageAura(parent, radius, owner)
-        local auraExtras = {4, 8}
-        local auraTrans = {0.65, 0.86}
-        local gradients = {}
-        for index = #auraExtras, 1, -1 do
-            local extra = auraExtras[index]
-            local layer = new("Frame", parent, {
-                Name = "ImageAura" .. index,
-                Size = UDim2.new(1, extra * 2, 1, extra * 2),
-                Position = UDim2.new(0, -extra, 0, -extra),
-                BackgroundColor3 = WHITE,
-                BackgroundTransparency = auraTrans[index],
-                BorderSizePixel = 0,
-                Active = false,
-                ZIndex = 1
-            })
-            round(layer, radius + extra)
-            local gradient = new("UIGradient", layer, {Rotation = 45 + index * 20})
-            onTheme(function()
-                gradient.Color = ColorSequence.new({
-                    ColorSequenceKeypoint.new(0, mix(Theme.Primary, 0.35)),
-                    ColorSequenceKeypoint.new(0.5, Theme.Primary),
-                    ColorSequenceKeypoint.new(1, mix(Theme.Primary, -0.35))
-                })
-            end, owner)
-            table.insert(gradients, gradient)
-        end
-        return gradients
-    end
-    
     local function addStroke(parent, thickness, amount)
         local stroke = new("UIStroke", parent, {
             Thickness = thickness or 1.5,
@@ -2192,7 +2131,12 @@ function NemoZLibrary:CreateWindow(config)
         end
 
         local function makeElementId(elementType, elementName)
-            return tabName .. "/" .. elementType .. "/" .. tostring(elementName)
+            local baseId = tabName .. "/" .. elementType .. "/" .. tostring(elementName)
+            ElementIdCounts[baseId] = (ElementIdCounts[baseId] or 0) + 1
+            if ElementIdCounts[baseId] > 1 then
+                return baseId .. "#" .. tostring(ElementIdCounts[baseId])
+            end
+            return baseId
         end
         
         local function createHolder(height, radius)
