@@ -673,23 +673,10 @@ function NemoZLibrary:CreateWindow(config)
         local auraRecord = {Root = floatRoot, Gradients = floatAura}
         table.insert(AllFloatingAuras, auraRecord)
 
-        local floatBtn = new("TextButton", floatRoot, {
-            Size = UDim2.new(1, 0, 1, 0),
-            Text = isImageFloat and "" or labelText,
-            TextColor3 = WHITE,
-            Font = Enum.Font.GothamMedium,
-            TextSize = 12,
-            TextTruncate = Enum.TextTruncate.AtEnd,
-            BorderSizePixel = 0,
-            AutoButtonColor = false,
-            Active = true,
-            ClipsDescendants = isImageFloat,
-            ZIndex = 2
-        })
-        round(floatBtn, isImageFloat and 9 or 7)
-
         local floatDragging = false
         local floatImage = nil
+        local floatBtn = nil
+        local hitTarget = nil
         local lastAppliedW, lastAppliedH = nil, nil
 
         local function fitFloatingImageAspect()
@@ -705,7 +692,6 @@ function NemoZLibrary:CreateWindow(config)
             if rect.X > 0 and rect.Y > 0 then
                 local aspect = rect.X / rect.Y -- Tỷ lệ gốc (vd: 3:1 -> 3, 1:5 -> 0.2)
                 if aspect >= 1 then
-                    -- Nút nổi 1:1 kéo giãn chiều ngang theo tỷ lệ ảnh
                     nextH = IMAGE_FLOAT_BASE
                     nextW = math.floor(IMAGE_FLOAT_BASE * aspect)
                     if nextW > maxW then
@@ -713,7 +699,6 @@ function NemoZLibrary:CreateWindow(config)
                         nextH = math.max(24, math.floor(nextW / aspect))
                     end
                 else
-                    -- Nút nổi 1:1 kéo giãn chiều dọc theo tỷ lệ ảnh
                     nextW = IMAGE_FLOAT_BASE
                     nextH = math.floor(IMAGE_FLOAT_BASE / aspect)
                     if nextH > maxH then
@@ -733,26 +718,31 @@ function NemoZLibrary:CreateWindow(config)
                 end
             end
 
-            -- Ảnh lấp đầy nút nổi (chừa padding 4px mỗi bên) theo đúng kích thước mới của nút
-            floatImage.Size = UDim2.new(1, -8, 1, -8)
-            floatImage.Position = UDim2.new(0, 4, 0, 4)
+            -- Ảnh nổi full khung, giữ đúng tỷ lệ gốc không kéo giãn méo ảnh
+            floatImage.Size = UDim2.new(1, 0, 1, 0)
+            floatImage.Position = UDim2.new(0, 0, 0, 0)
         end
-        
+
         if isImageFloat then
-            floatImage = new("ImageLabel", floatBtn, {
-                Size = UDim2.new(1, -8, 1, -8),
-                Position = UDim2.new(0, 4, 0, 4),
+            -- Bỏ nút nổi (floatBtn), dùng trực tiếp ảnh nổi có góc tròn + aura bao quanh
+            floatImage = new("ImageLabel", floatRoot, {
+                Size = UDim2.new(1, 0, 1, 0),
+                Position = UDim2.new(0, 0, 0, 0),
                 BackgroundTransparency = 1,
                 Image = imageAsset,
-                ScaleType = Enum.ScaleType.Stretch,
+                ScaleType = Enum.ScaleType.Fit,
+                ClipsDescendants = true,
+                Active = true,
                 ZIndex = 3
             })
-            round(floatImage, 6)
+            round(floatImage, 10)
+            hitTarget = floatImage
+
             floatImage:GetPropertyChangedSignal("ImageRectSize"):Connect(fitFloatingImageAspect)
             floatImage:GetPropertyChangedSignal("Image"):Connect(function()
                 task.defer(fitFloatingImageAspect)
             end)
-            
+
             local currentFloatSrc = spec.Image
             local function applyFloatImage(src)
                 currentFloatSrc = src
@@ -770,6 +760,21 @@ function NemoZLibrary:CreateWindow(config)
             end
 
             applyFloatImage(currentFloatSrc)
+        else
+            floatBtn = new("TextButton", floatRoot, {
+                Size = UDim2.new(1, 0, 1, 0),
+                Text = labelText,
+                TextColor3 = WHITE,
+                Font = Enum.Font.GothamMedium,
+                TextSize = 12,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                BorderSizePixel = 0,
+                AutoButtonColor = false,
+                Active = true,
+                ZIndex = 2
+            })
+            round(floatBtn, 7)
+            hitTarget = floatBtn
         end
         
         local inlineBox = nil
@@ -791,12 +796,15 @@ function NemoZLibrary:CreateWindow(config)
             })
         end
 
-        local stroke = new("UIStroke", floatBtn, {
-            Thickness = 1.3,
-            ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-        })
+        local stroke = nil
+        if not isImageFloat and hitTarget then
+            stroke = new("UIStroke", hitTarget, {
+                Thickness = 1.3,
+                ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+            })
+        end
 
-        local deleteBar = new("Frame", floatBtn, {
+        local deleteBar = new("Frame", hitTarget or floatRoot, {
             Size = UDim2.new(0, 0, 0, 4),
             Position = UDim2.new(0, 4, 1, -6),
             BackgroundColor3 = Color3.fromRGB(255, 75, 75),
@@ -837,7 +845,7 @@ function NemoZLibrary:CreateWindow(config)
             end
 
             if isEditingText then
-                floatBtn.Text = ""
+                if floatBtn then floatBtn.Text = "" end
                 if inlineBox then
                     inlineBox.Visible = true
                     inlineBox.Text = currentTypedText
@@ -848,10 +856,10 @@ function NemoZLibrary:CreateWindow(config)
                     inlineBox.Visible = false
                 end
                 if currentTypedText ~= "" then
-                    floatBtn.Text = currentTypedText
+                    if floatBtn then floatBtn.Text = currentTypedText end
                     resizeFloatToContent(currentTypedText)
                 else
-                    floatBtn.Text = labelText
+                    if floatBtn then floatBtn.Text = labelText end
                     resizeFloatToContent(labelText)
                 end
             end
@@ -894,13 +902,19 @@ function NemoZLibrary:CreateWindow(config)
             if not floatRoot.Parent then return end
             local isOn = getActiveState and getActiveState() or false
             if isImageFloat then
-                floatBtn.BackgroundColor3 = mix(Theme.Background, -0.3)
-                stroke.Color = mix(Theme.Primary, 0.35)
-                stroke.Thickness = 1.6
-            else
+                if floatBtn then
+                    floatBtn.BackgroundTransparency = 1
+                end
+                if stroke then
+                    stroke.Color = mix(Theme.Primary, 0.35)
+                    stroke.Thickness = 1.6
+                end
+            elseif floatBtn then
                 floatBtn.BackgroundColor3 = isOn and Theme.Primary or mix(Theme.Background, -0.2)
-                stroke.Color = isOn and mix(Theme.Primary, 0.25) or mix(Theme.Background, 0.18)
-                stroke.Thickness = 1.3
+                if stroke then
+                    stroke.Color = isOn and mix(Theme.Primary, 0.25) or mix(Theme.Background, 0.18)
+                    stroke.Thickness = 1.3
+                end
             end
             if elementType == "TextBox" and not isEditingText then
                 if elementId and ElementSnapshots[elementId] then
@@ -930,7 +944,6 @@ function NemoZLibrary:CreateWindow(config)
             scheduleSave()
         end
 
-        local floatDragging = false
         local movedPastThreshold = false
         local dragStartPos, startBtnPos
         local deleteToken = 0
@@ -951,51 +964,54 @@ function NemoZLibrary:CreateWindow(config)
             end
         end
 
-        floatBtn.InputBegan:Connect(function(input)
-            if not isPointer(input) then return end
-            floatDragging = true
-            movedPastThreshold = false
-            dragStartPos = input.Position
-            startBtnPos = floatRoot.Position
+        if hitTarget then
+            hitTarget.InputBegan:Connect(function(input)
+                if not isPointer(input) then return end
+                floatDragging = true
+                movedPastThreshold = false
+                dragStartPos = input.Position
+                startBtnPos = floatRoot.Position
 
-            deleting = true
-            deleteToken += 1
-            local currentToken = deleteToken
-            local startTime = os.clock()
-            deleteBar.Visible = true
-            deleteBar.Size = UDim2.new(0, 0, 0, 4)
+                deleting = true
+                deleteToken += 1
+                local currentToken = deleteToken
+                local startTime = os.clock()
+                deleteBar.Visible = true
+                deleteBar.Size = UDim2.new(0, 0, 0, 4)
 
-            task.spawn(function()
-                while deleting and currentToken == deleteToken and not movedPastThreshold and floatRoot.Parent and not isSessionStale() do
-                    local ratio = math.clamp((os.clock() - startTime) / 5, 0, 1)
-                    deleteBar.Size = UDim2.new(0, math.floor(ratio * math.max(floatBtn.AbsoluteSize.X - 8, 0)), 0, 4)
-                    if ratio >= 1 then
-                        deleting = false
-                        floatDragging = false
-                        if elementId then
-                            if SavedFloatingButtons[elementId] then
-                                SavedFloatingButtons[elementId] = nil
-                                scheduleSave()
-                            end
-                            local regList = FloatingButtonRegistry[elementId]
-                            if regList then
-                                for i = #regList, 1, -1 do
-                                    if regList[i] and regList[i].Button == floatRoot then
-                                        table.remove(regList, i)
+                task.spawn(function()
+                    while deleting and currentToken == deleteToken and not movedPastThreshold and floatRoot.Parent and not isSessionStale() do
+                        local ratio = math.clamp((os.clock() - startTime) / 5, 0, 1)
+                        local barMaxW = math.max((hitTarget and hitTarget.AbsoluteSize.X or floatRoot.AbsoluteSize.X) - 8, 0)
+                        deleteBar.Size = UDim2.new(0, math.floor(ratio * barMaxW), 0, 4)
+                        if ratio >= 1 then
+                            deleting = false
+                            floatDragging = false
+                            if elementId then
+                                if SavedFloatingButtons[elementId] then
+                                    SavedFloatingButtons[elementId] = nil
+                                    scheduleSave()
+                                end
+                                local regList = FloatingButtonRegistry[elementId]
+                                if regList then
+                                    for i = #regList, 1, -1 do
+                                        if regList[i] and regList[i].Button == floatRoot then
+                                            table.remove(regList, i)
+                                        end
+                                    end
+                                    if #regList == 0 then
+                                        FloatingButtonRegistry[elementId] = nil
                                     end
                                 end
-                                if #regList == 0 then
-                                    FloatingButtonRegistry[elementId] = nil
-                                end
                             end
+                            floatRoot:Destroy()
+                            break
                         end
-                        floatRoot:Destroy()
-                        break
+                        RunService.RenderStepped:Wait()
                     end
-                    RunService.RenderStepped:Wait()
-                end
+                end)
             end)
-        end)
+        end
 
         local floatConns = {}
         floatConns[#floatConns + 1] = trackConnection(UserInputService.InputChanged:Connect(function(input)
@@ -1032,6 +1048,7 @@ function NemoZLibrary:CreateWindow(config)
                 end
             end
         end))
+        
         
         -- Release everything this floating button owns when it is destroyed (hold-delete, Save history off, re-run)
         floatRoot.Destroying:Connect(function()
