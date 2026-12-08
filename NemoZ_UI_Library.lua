@@ -625,10 +625,12 @@ function NemoZLibrary:CreateWindow(config)
         pcall(function()
             measuredWidth = TextService:GetTextSize(labelText, 12, Enum.Font.GothamMedium, Vector2.new(150, 34)).X
         end)
+        local BASE_FLOAT_HEIGHT = 34
+        local IMAGE_FLOAT_BASE = math.floor(BASE_FLOAT_HEIGHT * 2.5) -- 85
         local width = math.clamp(math.floor(measuredWidth + 22), 70, 114)
-        local height = 34
+        local height = BASE_FLOAT_HEIGHT
         if isImageFloat then
-            width, height = 56, 56
+            width, height = IMAGE_FLOAT_BASE, IMAGE_FLOAT_BASE
         end
         local buttonSize = UDim2.fromOffset(width, height)
 
@@ -641,9 +643,10 @@ function NemoZLibrary:CreateWindow(config)
             ClipsDescendants = false
         })
 
-        -- Same aura as the regular Create buttons, identical size for every floating button
-        local floatAura = addAura and addAura(floatRoot, 7, COMPONENT_EXTRAS, COMPONENT_TRANSPARENCY, floatRoot) or {}
-        
+        local floatAura = isImageFloat
+            and addImageAura(floatRoot, 10, floatRoot)
+            or addAura(floatRoot, 7, COMPONENT_EXTRAS, COMPONENT_TRANSPARENCY, floatRoot)
+            
         local auraRecord = {Root = floatRoot, Gradients = floatAura}
         table.insert(AllFloatingAuras, auraRecord)
 
@@ -663,25 +666,55 @@ function NemoZLibrary:CreateWindow(config)
         round(floatBtn, isImageFloat and 9 or 7)
 
         local floatImage = nil
+        local function fitFloatingImageAspect()
+            if not (isImageFloat and floatImage and floatImage.Parent and floatRoot and floatRoot.Parent) then return end
+            local rect = floatImage.ImageRectSize
+            local aspect = 1
+            if rect.X > 0 and rect.Y > 0 then
+                aspect = math.clamp(rect.X / rect.Y, 0.45, 2.2)
+            end
+            local nextW, nextH
+            if aspect >= 1 then
+                nextW = IMAGE_FLOAT_BASE
+                nextH = math.max(52, math.floor(IMAGE_FLOAT_BASE / aspect))
+            else
+                nextH = IMAGE_FLOAT_BASE
+                nextW = math.max(52, math.floor(IMAGE_FLOAT_BASE * aspect))
+            end
+            local nextSize = UDim2.fromOffset(nextW, nextH)
+            floatRoot.Size = nextSize
+            floatRoot.Position = clampGuiPositionToScreen(floatRoot.Position, nextSize)
+        end
+
         if isImageFloat then
-            -- Floating image keeps its natural ratio (Fit), no caption
             floatImage = new("ImageLabel", floatBtn, {
                 Size = UDim2.new(1, -8, 1, -8),
                 Position = UDim2.new(0, 4, 0, 4),
                 BackgroundTransparency = 1,
                 Image = imageAsset,
-                ScaleType = Enum.ScaleType.Fit,
+                ScaleType = Enum.ScaleType.Stretch,
                 ZIndex = 3
             })
             round(floatImage, 6)
+            floatImage:GetPropertyChangedSignal("ImageRectSize"):Connect(fitFloatingImageAspect)
 
-            if spec.Image ~= nil and tostring(spec.Image) ~= "" then
-                resolveImageConnection(spec.Image, function(resolvedAsset)
+            local currentFloatSrc = spec.Image
+            local function applyFloatImage(src)
+                currentFloatSrc = src
+                if src == nil or tostring(src) == "" then
+                    floatImage.Image = ""
+                    fitFloatingImageAspect()
+                    return
+                end
+                resolveImageConnection(src, function(resolvedAsset)
                     if floatImage and floatImage.Parent then
                         floatImage.Image = resolvedAsset
+                        fitFloatingImageAspect()
                     end
                 end)
             end
+
+            applyFloatImage(currentFloatSrc)
         end
         
         local inlineBox = nil
@@ -1015,7 +1048,7 @@ function NemoZLibrary:CreateWindow(config)
             holdBar.Size = UDim2.new(0, 0, 0, 4)
 
             task.spawn(function()
-                while holding and currentToken == holdToken and not isSessionStale() do
+                while holding and currentToken == holdToken and sourceButton and sourceButton.Parent and not isSessionStale() do
                     local ratio = math.clamp((os.clock() - startClock) / 5, 0, 1)
                     holdBar.Size = UDim2.new(0, math.floor(ratio * math.max(sourceButton.AbsoluteSize.X - 12, 0)), 0, 4)
                     if ratio >= 1 then
@@ -1028,8 +1061,11 @@ function NemoZLibrary:CreateWindow(config)
                     end
                     RunService.RenderStepped:Wait()
                 end
+                if holding and not (sourceButton and sourceButton.Parent) then
+                    stopHold()
+                end
             end)
-        end)
+            end)
 
         sourceButton.InputEnded:Connect(function(input)
             if isPointer(input) then
@@ -2490,96 +2526,8 @@ function NemoZLibrary:CreateWindow(config)
             return container
         end
 
-        local function resolveImageConnection(rawInput, onResolved)
-            if rawInput == nil then
-                onResolved("")
-                return
-            end
-
-            local str = tostring(rawInput):match("^%s*(.-)%s*$")
-            if str == "" then
-                onResolved("")
-                return
-            end
-
-            if type(rawInput) == "number" or str:match("^%d+$") then
-                onResolved("rbxassetid://" .. str)
-                return
-            end
-
-            if str:lower():sub(1, 13) == "rbxassetid://" then
-                onResolved(str)
-                return
-            end
-
-            if str:lower():match("^https?://") then
-                onResolved("")
-
-                task.spawn(function()
-                    if isSessionStale() then return end
-
-                    local candidates = {str}
-                    local stripped = str:match("^(.-)%?")
-                    if stripped and stripped ~= "" and stripped ~= str then
-                        table.insert(candidates, stripped)
-                    end
-
-                    local bytes = nil
-                    local chosenUrl = str
-
-                    for _, candidateUrl in ipairs(candidates) do
-                        local ok, body = pcall(function()
-                            if game.HttpGet then
-                                return game:HttpGet(candidateUrl)
-                            end
-                            local reqFn = (syn and syn.request) or (http and http.request) or request or http_request
-                            if reqFn then
-                                local res = reqFn({Url = candidateUrl, Method = "GET"})
-                                if type(res) == "table" and res.StatusCode and (res.StatusCode < 200 or res.StatusCode >= 300) then
-                                    return nil
-                                end
-                                return type(res) == "table" and res.Body or nil
-                            end
-                            return nil
-                        end)
-
-                        if ok and type(body) == "string" and #body > 0 then
-                            bytes = body
-                            chosenUrl = candidateUrl
-                            break
-                        end
-                    end
-
-                    if not bytes or isSessionStale() then
-                        return
-                    end
-
-                    local ext = chosenUrl:lower():match("%.([a-z0-9]+)([%?#].*)?$")
-                    if ext ~= "png" and ext ~= "jpg" and ext ~= "jpeg" then
-                        if bytes:sub(1, 8) == "\137PNG\r\n\26\n" then
-                            ext = "png"
-                        else
-                            ext = "jpg"
-                        end
-                    end
-
-                    if writefile and getcustomasset then
-                        local fileName = string.format("NemoZ_Img_%s.%s", tostring(os.clock()):gsub("%.", "_"), ext)
-                        local okWrite = pcall(writefile, fileName, bytes)
-                        if okWrite then
-                            local okAsset, assetUri = pcall(getcustomasset, fileName)
-                            if okAsset and type(assetUri) == "string" and assetUri ~= "" and not isSessionStale() then
-                                onResolved(assetUri)
-                            end
-                        end
-                    end
-                end)
-                return
-            end
-
-            onResolved(str)
-        end
-
+        -- Dùng chung addAura, addImageAura và resolveImageConnection ở phạm vi CreateWindow
+        
         function TabData:CreateImage(imageName, imageConnection, captionText, forceHome)
             local homeFlag = resolveHome(forceHome)
             local elementId = makeElementId("Image", imageName)
@@ -2595,7 +2543,7 @@ function NemoZLibrary:CreateWindow(config)
                 Position = UDim2.new(0, 6, 0, 6),
                 BackgroundTransparency = 1,
                 Image = "",
-                ScaleType = Enum.ScaleType.Fit,
+                ScaleType = Enum.ScaleType.Stretch,
                 ZIndex = 2
             })
             round(imageLabel, 6)
