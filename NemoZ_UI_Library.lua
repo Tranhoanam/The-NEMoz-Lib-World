@@ -644,10 +644,66 @@ function NemoZLibrary:CreateWindow(config)
             Position = clampGuiPositionToScreen(initialPos, buttonSize),
             BackgroundTransparency = 1,
             BorderSizePixel = 0,
-            ClipsDescendants = false,
-            Visible = not isImageFloat
+            ClipsDescendants = false
         })
+                    local hasValidImage = (floatImage.Image ~= "" and srcW > 0 and srcH > 0)
+            floatRoot.Visible = hasValidImage
+
+            local nextSize = UDim2.fromOffset(nextW, nextH)
+            if lastAppliedW ~= nextW or lastAppliedH ~= nextH then
+                lastAppliedW, lastAppliedH = nextW, nextH
+                floatRoot.Size = nextSize
+                if not floatDragging then
+                    floatRoot.Position = clampGuiPositionToScreen(floatRoot.Position, nextSize)
+                end
+            end
+
+            floatImage.Size = UDim2.new(1, 0, 1, 0)
+            floatImage.Position = UDim2.new(0, 0, 0, 0)
+        end
         
+        if isImageFloat then
+            -- Bỏ nút nổi (floatBtn), dùng trực tiếp ảnh nổi có góc tròn + aura bao quanh
+            floatImage = new("ImageLabel", floatRoot, {
+                Size = UDim2.new(1, 0, 1, 0),
+                Position = UDim2.new(0, 0, 0, 0),
+                BackgroundTransparency = 1,
+                Image = imageAsset,
+                ScaleType = Enum.ScaleType.Fit,
+                ClipsDescendants = true,
+                Active = true,
+                ZIndex = 3
+            })
+            round(floatImage, 10)
+            hitTarget = floatImage
+
+            floatConns[#floatConns + 1] = floatImage:GetPropertyChangedSignal("ImageRectSize"):Connect(fitFloatingImageAspect)
+            floatConns[#floatConns + 1] = floatImage:GetPropertyChangedSignal("Image"):Connect(function()
+                task.defer(fitFloatingImageAspect)
+            end)
+            
+            local currentFloatSrc = spec.Image
+            local function applyFloatImage(src)
+                currentFloatSrc = src
+                if src == nil or tostring(src) == "" then
+                    floatImage.Image = ""
+                    floatRoot.Visible = false
+                    fitFloatingImageAspect()
+                    return
+                end
+                resolveImageConnection(src, function(resolvedAsset)
+                    if floatImage and floatImage.Parent and floatRoot and floatRoot.Parent then
+                        floatImage.Image = resolvedAsset or ""
+                        if floatImage.Image == "" then
+                            floatRoot.Visible = false
+                        end
+                        fitFloatingImageAspect()
+                    end
+                end)
+            end
+
+            applyFloatImage(currentFloatSrc)
+            
         local floatAura = {}
         if isImageFloat then
             if type(addImageAura) == "function" then
@@ -1195,6 +1251,7 @@ function NemoZLibrary:CreateWindow(config)
     end
 
     local function createFloatingFromEntry(elementId, entry)
+        if hasLiveFloatingButton(elementId) then return end
         createCompactFloatingButton({
             ElementId = elementId,
             ElementType = entry.Type,
