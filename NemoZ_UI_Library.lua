@@ -643,10 +643,29 @@ function NemoZLibrary:CreateWindow(config)
             ClipsDescendants = false
         })
 
-        local floatAura = isImageFloat
-            and addImageAura(floatRoot, 10, floatRoot)
-            or addAura(floatRoot, 7, COMPONENT_EXTRAS, COMPONENT_TRANSPARENCY, floatRoot)
-            
+        local floatAura = {}
+        if isImageFloat then
+            if type(addImageAura) == "function" then
+                local ok, res = pcall(addImageAura, floatRoot, 10, floatRoot)
+                if ok and type(res) == "table" then
+                    floatAura = res
+                end
+            end
+            if #floatAura == 0 and type(addAura) == "function" then
+                local okFallback, resFallback = pcall(addAura, floatRoot, 8, {4, 8}, {0.65, 0.86}, floatRoot)
+                if okFallback and type(resFallback) == "table" then
+                    floatAura = resFallback
+                end
+            end
+        else
+            if type(addAura) == "function" then
+                local ok, res = pcall(addAura, floatRoot, 7, COMPONENT_EXTRAS, COMPONENT_TRANSPARENCY, floatRoot)
+                if ok and type(res) == "table" then
+                    floatAura = res
+                end
+            end
+        end
+        
         local auraRecord = {Root = floatRoot, Gradients = floatAura}
         table.insert(AllFloatingAuras, auraRecord)
 
@@ -1020,7 +1039,7 @@ function NemoZLibrary:CreateWindow(config)
             Position = UDim2.new(0, 6, 1, -6),
             BackgroundColor3 = Theme.Primary,
             BorderSizePixel = 0,
-            ZIndex = 6,
+            ZIndex = 12,
             Visible = false
         })
         roundFull(holdBar)
@@ -1160,6 +1179,36 @@ function NemoZLibrary:CreateWindow(config)
         return gradients
     end
 
+    local function addImageAura(parent, radius, owner)
+        local auraExtras = {4, 8}
+        local auraTrans = {0.65, 0.86}
+        local gradients = {}
+        for index = #auraExtras, 1, -1 do
+            local extra = auraExtras[index]
+            local layer = new("Frame", parent, {
+                Name = "ImageAura" .. index,
+                Size = UDim2.new(1, extra * 2, 1, extra * 2),
+                Position = UDim2.new(0, -extra, 0, -extra),
+                BackgroundColor3 = WHITE,
+                BackgroundTransparency = auraTrans[index],
+                BorderSizePixel = 0,
+                Active = false,
+                ZIndex = 1
+            })
+            round(layer, radius + extra)
+            local gradient = new("UIGradient", layer, {Rotation = 45 + index * 20})
+            onTheme(function()
+                gradient.Color = ColorSequence.new({
+                    ColorSequenceKeypoint.new(0, mix(Theme.Primary, 0.35)),
+                    ColorSequenceKeypoint.new(0.5, Theme.Primary),
+                    ColorSequenceKeypoint.new(1, mix(Theme.Primary, -0.35))
+                })
+            end, owner)
+            table.insert(gradients, gradient)
+        end
+        return gradients
+    end
+    
     local function addStroke(parent, thickness, amount)
         local stroke = new("UIStroke", parent, {
             Thickness = thickness or 1.5,
@@ -2565,10 +2614,12 @@ function NemoZLibrary:CreateWindow(config)
             end
 
             local currentSource = imageConnection
+            local resolvedSource = nil
             local entry = nil
 
             local function applyImageSource(nextSource)
                 currentSource = nextSource
+                resolvedSource = nil
                 if entry then
                     entry.Image = currentSource
                 end
@@ -2578,6 +2629,12 @@ function NemoZLibrary:CreateWindow(config)
                     return
                 end
                 resolveImageConnection(nextSource, function(resolvedAsset)
+                    if resolvedAsset and resolvedAsset ~= "" then
+                        resolvedSource = resolvedAsset
+                        if entry then
+                            entry.Image = resolvedAsset
+                        end
+                    end
                     if imageLabel and imageLabel.Parent then
                         imageLabel.Image = resolvedAsset
                     end
@@ -2593,12 +2650,12 @@ function NemoZLibrary:CreateWindow(config)
                     OnTrigger = function() end
                 }
                 attachFiveSecondHoldToCreateFloat(container, imageName or "Image", homeFlag, function()
-                    entry.Image = currentSource
+                    entry.Image = resolvedSource or currentSource
                     createFloatingFromEntry(elementId, entry)
                 end)
                 registerFloatingSource(elementId, entry)
             end
-
+            
             applyImageSource(imageConnection)
 
             local apiProxy = setmetatable({
