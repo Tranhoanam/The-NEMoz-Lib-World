@@ -578,7 +578,11 @@ function NemoZLibrary:CreateWindow(config)
                 end
 
                 if writefile and getcustomasset then
-                    local fileName = string.format("NemoZ_Img_%s.%s", tostring(os.clock()):gsub("%.", "_"), ext)
+                    local hash = 0
+                    for idx = 1, #chosenUrl do
+                        hash = (hash * 31 + string.byte(chosenUrl, idx)) % 2147483647
+                    end
+                    local fileName = string.format("NemoZ_Img_%08x.%s", hash, ext)
                     local okWrite = pcall(writefile, fileName, bytes)
                     if okWrite then
                         local okAsset, assetUri = pcall(getcustomasset, fileName)
@@ -587,7 +591,7 @@ function NemoZLibrary:CreateWindow(config)
                         end
                     end
                 end
-            end)
+                end)
             return
         end
 
@@ -684,35 +688,56 @@ function NemoZLibrary:CreateWindow(config)
         })
         round(floatBtn, isImageFloat and 9 or 7)
 
+        local floatDragging = false
         local floatImage = nil
+        local lastAppliedW, lastAppliedH = nil, nil
+
         local function fitFloatingImageAspect()
             if not (isImageFloat and floatImage and floatImage.Parent and floatRoot and floatRoot.Parent) then return end
             local rect = floatImage.ImageRectSize
-            local aspect = 1
-            if rect.X > 0 and rect.Y > 0 then
-                -- Lấy đúng tỷ lệ gốc X / Y của ảnh để nút nổi kéo giãn theo tỷ lệ ảnh
-                aspect = math.clamp(rect.X / rect.Y, 0.35, 3.0)
-            end
+            local vp = getViewportSize()
+            local maxW = math.max(IMAGE_FLOAT_BASE, vp.X - 24)
+            local maxH = math.max(IMAGE_FLOAT_BASE, vp.Y - 24)
 
-            -- Cạnh lớn nhất = IMAGE_FLOAT_BASE (102), cạnh còn lại tính theo đúng tỷ lệ ảnh
-            local nextW, nextH
-            if aspect >= 1 then
-                nextW = IMAGE_FLOAT_BASE
-                nextH = math.max(40, math.floor(IMAGE_FLOAT_BASE / aspect))
-            else
-                nextH = IMAGE_FLOAT_BASE
-                nextW = math.max(40, math.floor(IMAGE_FLOAT_BASE * aspect))
+            -- Bắt đầu từ khung 1:1 = IMAGE_FLOAT_BASE (102)
+            local nextW, nextH = IMAGE_FLOAT_BASE, IMAGE_FLOAT_BASE
+
+            if rect.X > 0 and rect.Y > 0 then
+                local aspect = rect.X / rect.Y -- Tỷ lệ gốc (vd: 3:1 -> 3, 1:5 -> 0.2)
+                if aspect >= 1 then
+                    -- Nút nổi 1:1 kéo giãn chiều ngang theo tỷ lệ ảnh
+                    nextH = IMAGE_FLOAT_BASE
+                    nextW = math.floor(IMAGE_FLOAT_BASE * aspect)
+                    if nextW > maxW then
+                        nextW = maxW
+                        nextH = math.max(24, math.floor(nextW / aspect))
+                    end
+                else
+                    -- Nút nổi 1:1 kéo giãn chiều dọc theo tỷ lệ ảnh
+                    nextW = IMAGE_FLOAT_BASE
+                    nextH = math.floor(IMAGE_FLOAT_BASE / aspect)
+                    if nextH > maxH then
+                        nextH = maxH
+                        nextW = math.max(24, math.floor(nextH * aspect))
+                    end
+                end
             end
 
             local nextSize = UDim2.fromOffset(nextW, nextH)
-            floatRoot.Size = nextSize
-            floatRoot.Position = clampGuiPositionToScreen(floatRoot.Position, nextSize)
+            if lastAppliedW ~= nextW or lastAppliedH ~= nextH then
+                lastAppliedW, lastAppliedH = nextW, nextH
+                floatRoot.Size = nextSize
+                -- Chỉ clamp vị trí khi không đang kéo để tránh giật vị trí tay kéo
+                if not floatDragging then
+                    floatRoot.Position = clampGuiPositionToScreen(floatRoot.Position, nextSize)
+                end
+            end
 
             -- Ảnh lấp đầy nút nổi (chừa padding 4px mỗi bên) theo đúng kích thước mới của nút
             floatImage.Size = UDim2.new(1, -8, 1, -8)
             floatImage.Position = UDim2.new(0, 4, 0, 4)
         end
-
+        
         if isImageFloat then
             floatImage = new("ImageLabel", floatBtn, {
                 Size = UDim2.new(1, -8, 1, -8),
