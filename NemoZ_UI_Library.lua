@@ -3216,7 +3216,7 @@ function NemoZLibrary:CreateWindow(config)
             end
         end
 
-        local mediaContainer = HomeApi:CreateTextBox("ID or http", "ID or http", function(text)
+        local mediaContainer = HomeApi:CreateTextBox("Image ID/HTTP(.jpg/.jpeg/.png)", "ID or http", function(text)
             HomeMediaSource = tostring(text or ""):match("^%s*(.-)%s*$")
             scheduleSave()
             applyHomeMediaSource(HomeMediaSource)
