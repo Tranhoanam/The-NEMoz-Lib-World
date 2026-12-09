@@ -701,6 +701,7 @@ function NemoZLibrary:CreateWindow(config)
 
     local Window = {
         TabButtons = {},
+        TabNames = {},
         TabPages = {},
         TabSetters = {}
     }
@@ -1026,6 +1027,26 @@ function NemoZLibrary:CreateWindow(config)
         return {frames = frames, frameTime = result.frameTime}
     end
 
+    -- Static "Loading..." text shown only while an http(s) source is being fetched/decoded
+    local LOADING_TIMEOUT = 30
+    local function isHttpSource(src)
+        return tostring(src or ""):lower():match("^https?://") ~= nil
+    end
+    local function createLoadingLabel(parent)
+        return new("TextLabel", parent, {
+            Size = UDim2.new(1, 0, 1, 0),
+            BackgroundTransparency = 1,
+            Text = "Loading...",
+            TextColor3 = Color3.fromRGB(215, 220, 230),
+            TextStrokeTransparency = 0.6,
+            Font = Enum.Font.GothamMedium,
+            TextSize = 11,
+            TextWrapped = true,
+            Visible = false,
+            ZIndex = 6
+        })
+    end
+
     local function resolveImageConnection(rawInput, onResolved)
         if rawInput == nil then
             onResolved("")
@@ -1219,6 +1240,8 @@ function NemoZLibrary:CreateWindow(config)
         local hitTarget = nil
         local floatConns = {}
         local applyFloatSource = nil
+        local floatLoading = false
+        local floatLoadingLabel = nil
         local lastAppliedW, lastAppliedH = nil, nil
 
         local function inspectImageDimensions(imgObj)
@@ -1260,7 +1283,7 @@ function NemoZLibrary:CreateWindow(config)
             end
 
             -- Hidden only while there is no image source at all (size info may arrive later)
-            floatRoot.Visible = (floatImage.Image ~= "")
+            floatRoot.Visible = (floatImage.Image ~= "") or floatLoading
 
             if lastAppliedW ~= nextW or lastAppliedH ~= nextH then
                 lastAppliedW, lastAppliedH = nextW, nextH
@@ -1287,6 +1310,7 @@ function NemoZLibrary:CreateWindow(config)
                 ZIndex = 3
             })
             round(floatImage, 10)
+            floatLoadingLabel = createLoadingLabel(floatImage)
             hitTarget = floatImage
 
             floatConns[#floatConns + 1] = floatImage:GetPropertyChangedSignal("ImageRectSize"):Connect(fitFloatingImageAspect)
@@ -1304,6 +1328,20 @@ function NemoZLibrary:CreateWindow(config)
                 floatRequestId += 1
                 local myRequest = floatRequestId
                 stopGif(floatImage)
+                floatLoading = false
+                floatLoadingLabel.Visible = false
+                if isHttpSource(src) then
+                    floatLoading = true
+                    floatRoot.Visible = true
+                    floatLoadingLabel.Visible = true
+                    task.delay(LOADING_TIMEOUT, function()
+                        if myRequest == floatRequestId and floatImage and floatImage.Parent then
+                            floatLoading = false
+                            floatLoadingLabel.Visible = false
+                            fitFloatingImageAspect()
+                        end
+                    end)
+                end
                 if src == nil or tostring(src) == "" then
                     floatImage.Image = ""
                     floatRoot.Visible = false
@@ -1312,6 +1350,10 @@ function NemoZLibrary:CreateWindow(config)
                 resolveImageConnection(src, function(resolvedAsset, meta)
                     if myRequest ~= floatRequestId then return end
                     if floatImage and floatImage.Parent and floatRoot and floatRoot.Parent then
+                        if resolvedAsset and resolvedAsset ~= "" then
+                            floatLoading = false
+                            floatLoadingLabel.Visible = false
+                        end
                         floatImage.Image = resolvedAsset or ""
                         playGif(floatImage, meta or gifMeta)
                         fitFloatingImageAspect()
@@ -2635,7 +2677,10 @@ function NemoZLibrary:CreateWindow(config)
             return isHome
         end
 
+        local pendingSearchName = nil
+
         local function makeElementId(elementType, elementName)
+            pendingSearchName = tostring(elementName)
             local baseId = tabName .. "/" .. elementType .. "/" .. tostring(elementName)
             ElementIdCounts[baseId] = (ElementIdCounts[baseId] or 0) + 1
             if ElementIdCounts[baseId] > 1 then
@@ -2650,6 +2695,11 @@ function NemoZLibrary:CreateWindow(config)
                 BackgroundTransparency = 1,
                 BorderSizePixel = 0
             })
+            -- Name for the search filter (set by makeElementId right before the holder is built)
+            if pendingSearchName then
+                holder:SetAttribute("NemoZ_Search", string.lower(pendingSearchName))
+                pendingSearchName = nil
+            end
             addAura(holder, radius, COMPONENT_EXTRAS, COMPONENT_TRANSPARENCY)
             return holder
         end
@@ -3179,6 +3229,7 @@ function NemoZLibrary:CreateWindow(config)
                 ZIndex = 2
             })
             round(imageLabel, 6)
+            local loadingLabel = createLoadingLabel(imageLabel)
 
             local captionLabel = nil
             if hasCaption then
@@ -3209,6 +3260,15 @@ function NemoZLibrary:CreateWindow(config)
                 requestId += 1
                 local myRequest = requestId
                 stopGif(imageLabel)
+                loadingLabel.Visible = false
+                if isHttpSource(nextSource) then
+                    loadingLabel.Visible = true
+                    task.delay(LOADING_TIMEOUT, function()
+                        if myRequest == requestId then
+                            loadingLabel.Visible = false
+                        end
+                    end)
+                end
                 if entry then
                     entry.Image = currentSource
                     entry.GifMeta = nil
@@ -3222,6 +3282,7 @@ function NemoZLibrary:CreateWindow(config)
                     -- Ignore answers that belong to an older source
                     if myRequest ~= requestId then return end
                     if resolvedAsset and resolvedAsset ~= "" then
+                        loadingLabel.Visible = false
                         resolvedSource = resolvedAsset
                         currentMeta = meta
                         if entry then
@@ -3604,6 +3665,7 @@ function NemoZLibrary:CreateWindow(config)
                 BackgroundTransparency = 1,
                 BorderSizePixel = 0
             })
+            holder:SetAttribute("NemoZ_Search", string.lower(pickerTitle))
             addAura(holder, 12, COMPONENT_EXTRAS, COMPONENT_TRANSPARENCY)
 
             local card = new("Frame", holder, {
@@ -4074,6 +4136,169 @@ function NemoZLibrary:CreateWindow(config)
         HomePage.Visible = true
     end))
 
+    -- ===== Search: round magnifier button left of Home; a pill slides open to the left =====
+    do
+        local SEARCH_SIZE = 30
+        local searchOpen = false
+        local searchToken = 0
+
+        local searchPill = new("Frame", Header, {
+            AnchorPoint = Vector2.new(1, 0),
+            Position = UDim2.new(0.57, -6, 0.1, 0),
+            Size = UDim2.fromOffset(SEARCH_SIZE, SEARCH_SIZE),
+            BorderSizePixel = 0,
+            ClipsDescendants = true,
+            ZIndex = 4
+        })
+        bindBg(searchPill, "BackgroundColor3", -0.1)
+        roundFull(searchPill)
+        addStroke(searchPill, 1.2)
+
+        local searchBox = new("TextBox", searchPill, {
+            Position = UDim2.fromOffset(12, 0),
+            Size = UDim2.fromOffset(120, SEARCH_SIZE),
+            BackgroundTransparency = 1,
+            Text = "",
+            PlaceholderText = "Search...",
+            PlaceholderColor3 = MUTED,
+            TextColor3 = WHITE,
+            Font = Enum.Font.GothamMedium,
+            TextSize = 12,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            ClearTextOnFocus = false,
+            ClipsDescendants = true,
+            ZIndex = 5
+        })
+
+        local searchButton = new("TextButton", searchPill, {
+            AnchorPoint = Vector2.new(1, 0),
+            Position = UDim2.new(1, 0, 0, 0),
+            Size = UDim2.fromOffset(SEARCH_SIZE, SEARCH_SIZE),
+            BackgroundTransparency = 1,
+            Text = "",
+            AutoButtonColor = false,
+            ZIndex = 6
+        })
+        addPressFx(searchButton, 0.9)
+
+        -- Magnifier drawn with frames (no asset needed): ring + handle
+        local lens = new("Frame", searchButton, {
+            Position = UDim2.fromOffset(8, 8),
+            Size = UDim2.fromOffset(11, 11),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            ZIndex = 7
+        })
+        roundFull(lens)
+        new("UIStroke", lens, {
+            Color = WHITE,
+            Thickness = 1.8,
+            ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        })
+        new("Frame", searchButton, {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromOffset(20, 20),
+            Size = UDim2.fromOffset(2, 7),
+            Rotation = -45,
+            BackgroundColor3 = WHITE,
+            BorderSizePixel = 0,
+            ZIndex = 7
+        })
+
+        -- Filtering only toggles Visible; nothing is created or destroyed while typing
+        local function entryName(child)
+            local named = child:GetAttribute("NemoZ_Search")
+            if type(named) == "string" then
+                return named
+            end
+            if child:IsA("TextLabel") then
+                return string.lower(child.Text)
+            end
+            return nil
+        end
+
+        local function filterPage(page, query, tabMatches)
+            local anyMatch = false
+            for _, child in ipairs(page:GetChildren()) do
+                if child:IsA("GuiObject") then
+                    if query == "" then
+                        if child:GetAttribute("NemoZ_SearchHidden") then
+                            child:SetAttribute("NemoZ_SearchHidden", nil)
+                            child.Visible = true
+                        end
+                    else
+                        local name = entryName(child)
+                        local matches = tabMatches or (name ~= nil and string.find(name, query, 1, true) ~= nil)
+                        if name ~= nil and string.find(name, query, 1, true) ~= nil then
+                            anyMatch = true
+                        end
+                        if matches then
+                            if child:GetAttribute("NemoZ_SearchHidden") then
+                                child:SetAttribute("NemoZ_SearchHidden", nil)
+                                child.Visible = true
+                            end
+                        elseif child.Visible then
+                            child:SetAttribute("NemoZ_SearchHidden", true)
+                            child.Visible = false
+                        end
+                    end
+                end
+            end
+            return anyMatch
+        end
+
+        local function applySearch(rawQuery)
+            local query = string.lower((tostring(rawQuery or ""):gsub("^%s+", ""):gsub("%s+$", "")))
+            filterPage(HomePage, query, false)
+            for index, tabBtn in ipairs(Window.TabButtons) do
+                local tabName = string.lower(tostring(Window.TabNames[index] or ""))
+                local tabMatches = query ~= "" and string.find(tabName, query, 1, true) ~= nil
+                local pageMatches = filterPage(Window.TabPages[index], query, tabMatches)
+                tabBtn.Visible = (query == "") or tabMatches or pageMatches
+            end
+        end
+
+        -- Debounced so fast typing on weak devices does not re-filter on every keystroke
+        searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+            searchToken += 1
+            local myToken = searchToken
+            task.delay(0.12, function()
+                if myToken == searchToken and not isSessionStale() then
+                    applySearch(searchBox.Text)
+                end
+            end)
+        end)
+
+        local function setSearchOpen(open)
+            searchOpen = open
+            local viewWidth = Header.AbsoluteSize.X
+            local openWidth = math.clamp(math.floor(viewWidth * 0.57) - 24, 120, 190)
+            searchBox.Size = UDim2.fromOffset(openWidth - SEARCH_SIZE - 12, SEARCH_SIZE)
+            tween(searchPill, 0.22, {
+                Size = UDim2.fromOffset(open and openWidth or SEARCH_SIZE, SEARCH_SIZE)
+            }, Enum.EasingStyle.Quint)
+            -- The title would sit under the opened pill, so it fades out while open
+            tween(Title, 0.15, {TextTransparency = open and 1 or 0})
+            if open then
+                task.delay(0.2, function()
+                    if searchOpen and not isSessionStale() then
+                        pcall(function() searchBox:CaptureFocus() end)
+                    end
+                end)
+            else
+                pcall(function() searchBox:ReleaseFocus() end)
+                -- Closing clears the keyword and restores every tab and control
+                searchBox.Text = ""
+                searchToken += 1
+                applySearch("")
+            end
+        end
+
+        trackConnection(searchButton.MouseButton1Click:Connect(function()
+            setSearchOpen(not searchOpen)
+        end))
+    end
+
     local function clampMiniFramePosition(targetPos)
         return clampGuiPositionToScreen(targetPos, MiniMainFrame.Size)
     end
@@ -4345,6 +4570,7 @@ function NemoZLibrary:CreateWindow(config)
         end)
 
         table.insert(Window.TabButtons, tabBtn)
+        table.insert(Window.TabNames, name)
         table.insert(Window.TabPages, page)
 
         if #Window.TabButtons == 1 then
