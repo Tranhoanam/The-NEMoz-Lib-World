@@ -1029,8 +1029,10 @@ function NemoZLibrary:CreateWindow(config)
 
     -- Static "Loading..." text shown only while an http(s) source is being fetched/decoded
     local LOADING_TIMEOUT = 30
+    -- A usable link needs a scheme plus a host and no whitespace; anything else counts as invalid
     local function isHttpSource(src)
-        return tostring(src or ""):lower():match("^https?://") ~= nil
+        local str = tostring(src or ""):match("^%s*(.-)%s*$")
+        return str:lower():match("^https?://[^%s/?#]+%S*$") ~= nil
     end
     local function createLoadingLabel(parent)
         return new("TextLabel", parent, {
@@ -1047,7 +1049,8 @@ function NemoZLibrary:CreateWindow(config)
         })
     end
 
-    local function resolveImageConnection(rawInput, onResolved)
+    -- onFail (optional) runs once when a valid http(s) source could not be fetched/decoded.
+    local function resolveImageConnection(rawInput, onResolved, onFail)
         if rawInput == nil then
             onResolved("")
             return
@@ -1064,12 +1067,16 @@ function NemoZLibrary:CreateWindow(config)
             return
         end
 
-        if str:lower():sub(1, 13) == "rbxassetid://" then
+        local lowered = str:lower()
+        if lowered:match("^rbxassetid://%d+$")
+            or lowered:match("^rbxasset://")
+            or lowered:match("^rbxthumb://")
+            or lowered:match("^rbxgameasset://") then
             onResolved(str)
             return
         end
 
-        if str:lower():match("^https?://") then
+        if isHttpSource(str) then
             local cachedGif = GifCache[str]
             if cachedGif then
                 onResolved(cachedGif.frames[1], cachedGif)
@@ -1077,7 +1084,13 @@ function NemoZLibrary:CreateWindow(config)
             end
             onResolved("")
 
-            task.spawn(function()
+            local function fail()
+                if not isSessionStale() and onFail then
+                    onFail()
+                end
+            end
+
+            local function process()
                 if isSessionStale() then return end
 
                 local candidates = {str}
@@ -1112,54 +1125,67 @@ function NemoZLibrary:CreateWindow(config)
                     end
                 end
 
-                if not bytes or isSessionStale() then
+                if isSessionStale() then return end
+                if not bytes then
+                    fail()
+                    return
+                end
+                if not (writefile and getcustomasset) then
+                    fail()
                     return
                 end
 
-                -- GIF: detected by signature (GIF87a / GIF89a); anything unusable leaves the image empty
+                -- GIF: detected by signature (GIF87a / GIF89a)
                 local head = bytes:sub(1, 6)
-                local isGif = (head == "GIF87a" or head == "GIF89a")
-                if isGif then
-                    if not (writefile and getcustomasset) then return end
+                if head == "GIF87a" or head == "GIF89a" then
                     local meta = buildGifMeta(bytes, chosenUrl)
-                    if meta and not isSessionStale() then
+                    if isSessionStale() then return end
+                    if meta then
                         GifCache[str] = meta
                         onResolved(meta.frames[1], meta)
-                    end
-                    return
-                end
-                if chosenUrl:lower():match("%.gif") then
-                    return
-                end
-
-                local ext = chosenUrl:lower():match("%.([a-z0-9]+)([%?#].*)?$")
-                if ext ~= "png" and ext ~= "jpg" and ext ~= "jpeg" then
-                    if bytes:sub(1, 8) == "\137PNG\r\n\26\n" then
-                        ext = "png"
                     else
-                        ext = "jpg"
+                        fail()
                     end
+                    return
                 end
 
-                if writefile and getcustomasset then
-                    local hash = 0
-                    for idx = 1, #chosenUrl do
-                        hash = (hash * 31 + string.byte(chosenUrl, idx)) % 2147483647
-                    end
-                    local fileName = string.format("NemoZ_Img_%08x.%s", hash, ext)
-                    local okWrite = pcall(writefile, fileName, bytes)
-                    if okWrite then
-                        local okAsset, assetUri = pcall(getcustomasset, fileName)
-                        if okAsset and type(assetUri) == "string" and assetUri ~= "" and not isSessionStale() then
-                            onResolved(assetUri)
-                        end
-                    end
+                -- Only real PNG / JPEG data is accepted (HTML error pages etc. count as a failure)
+                local isPng = bytes:sub(1, 8) == "\137PNG\r\n\26\n"
+                local isJpg = bytes:sub(1, 3) == "\255\216\255"
+                if not (isPng or isJpg) then
+                    fail()
+                    return
                 end
-                end)
+
+                local hash = 0
+                for idx = 1, #chosenUrl do
+                    hash = (hash * 31 + string.byte(chosenUrl, idx)) % 2147483647
+                end
+                local fileName = string.format("NemoZ_Img_%08x.%s", hash, isPng and "png" or "jpg")
+                local okWrite = pcall(writefile, fileName, bytes)
+                local okAsset, assetUri = false, nil
+                if okWrite then
+                    okAsset, assetUri = pcall(getcustomasset, fileName)
+                end
+                if isSessionStale() then return end
+                if okWrite and okAsset and type(assetUri) == "string" and assetUri ~= "" then
+                    onResolved(assetUri)
+                else
+                    fail()
+                end
+            end
+
+            task.spawn(function()
+                local okRun = pcall(process)
+                if not okRun then
+                    fail()
+                end
+            end)
             return
         end
 
-        onResolved(str)
+        -- Wrong ID, missing/broken http(s):// or any other unusable text: leave the image empty
+        onResolved("")
     end
 
     local function createCompactFloatingButton(spec)
@@ -1369,6 +1395,15 @@ function NemoZLibrary:CreateWindow(config)
                                 task.wait(0.25)
                             end
                         end)
+                    end
+                end, function()
+                    if myRequest ~= floatRequestId then return end
+                    floatRequestId += 1
+                    floatLoading = false
+                    floatLoadingLabel.Visible = false
+                    if floatImage and floatImage.Parent then
+                        floatImage.Image = ""
+                        fitFloatingImageAspect()
                     end
                 end)
             end
@@ -3295,6 +3330,21 @@ function NemoZLibrary:CreateWindow(config)
                         playGif(imageLabel, meta)
                     end
                     refreshFloatingButtonsForElement(elementId)
+                end, function()
+                    -- Failed or unusable download: stop the indicator, leave the frame empty and
+                    -- invalidate this request so the next source starts from a clean state
+                    if myRequest ~= requestId then return end
+                    requestId += 1
+                    resolvedSource = nil
+                    currentMeta = nil
+                    loadingLabel.Visible = false
+                    if entry then
+                        entry.GifMeta = nil
+                    end
+                    if imageLabel and imageLabel.Parent then
+                        imageLabel.Image = ""
+                    end
+                    refreshFloatingButtonsForElement(elementId)
                 end)
             end
 
@@ -3752,7 +3802,7 @@ function NemoZLibrary:CreateWindow(config)
             if str == "" then return nil end
             if str:match("^%d+$") then return str end
             if str:lower():match("^rbxassetid://%d+$") then return str end
-            if str:lower():match("^https?://%S+$") then return str end
+            if isHttpSource(str) then return str end
             return nil
         end
 
@@ -4136,27 +4186,26 @@ function NemoZLibrary:CreateWindow(config)
         HomePage.Visible = true
     end))
 
-    -- ===== Search: round magnifier button left of Home; a pill slides open to the left =====
+    -- ===== Search: flat rounded button (same style as Home/Stats) left of Home; the input slides open to the left =====
     do
-        local SEARCH_SIZE = 30
+        local SEARCH_W, SEARCH_H = 36, 30
         local searchOpen = false
         local searchToken = 0
 
         local searchPill = new("Frame", Header, {
             AnchorPoint = Vector2.new(1, 0),
             Position = UDim2.new(0.57, -6, 0.1, 0),
-            Size = UDim2.fromOffset(SEARCH_SIZE, SEARCH_SIZE),
+            Size = UDim2.fromOffset(SEARCH_W, SEARCH_H),
             BorderSizePixel = 0,
             ClipsDescendants = true,
             ZIndex = 4
         })
         bindBg(searchPill, "BackgroundColor3", -0.1)
-        roundFull(searchPill)
-        addStroke(searchPill, 1.2)
+        round(searchPill, 8)
 
         local searchBox = new("TextBox", searchPill, {
             Position = UDim2.fromOffset(12, 0),
-            Size = UDim2.fromOffset(120, SEARCH_SIZE),
+            Size = UDim2.fromOffset(120, SEARCH_H),
             BackgroundTransparency = 1,
             Text = "",
             PlaceholderText = "Search...",
@@ -4173,17 +4222,42 @@ function NemoZLibrary:CreateWindow(config)
         local searchButton = new("TextButton", searchPill, {
             AnchorPoint = Vector2.new(1, 0),
             Position = UDim2.new(1, 0, 0, 0),
-            Size = UDim2.fromOffset(SEARCH_SIZE, SEARCH_SIZE),
+            Size = UDim2.fromOffset(SEARCH_W, SEARCH_H),
             BackgroundTransparency = 1,
             Text = "",
             AutoButtonColor = false,
             ZIndex = 6
         })
-        addPressFx(searchButton, 0.9)
+
+        -- Same hover / press feedback as styleHeaderButton, applied to the whole pill
+        local searchScale = new("UIScale", searchPill, {Scale = 1})
+        local searchPressed = false
+        searchButton.MouseEnter:Connect(function()
+            tween(searchPill, 0.15, {BackgroundColor3 = Theme.Primary})
+        end)
+        searchButton.MouseLeave:Connect(function()
+            tween(searchPill, 0.15, {BackgroundColor3 = mix(Theme.Background, -0.1)})
+            if searchPressed then
+                searchPressed = false
+                tween(searchScale, 0.16, {Scale = 1}, Enum.EasingStyle.Back)
+            end
+        end)
+        searchButton.InputBegan:Connect(function(input)
+            if isPointer(input) then
+                searchPressed = true
+                tween(searchScale, 0.08, {Scale = 0.92})
+            end
+        end)
+        searchButton.InputEnded:Connect(function(input)
+            if isPointer(input) and searchPressed then
+                searchPressed = false
+                tween(searchScale, 0.16, {Scale = 1}, Enum.EasingStyle.Back)
+            end
+        end)
 
         -- Magnifier drawn with frames (no asset needed): ring + handle
         local lens = new("Frame", searchButton, {
-            Position = UDim2.fromOffset(8, 8),
+            Position = UDim2.fromOffset(10, 7),
             Size = UDim2.fromOffset(11, 11),
             BackgroundTransparency = 1,
             BorderSizePixel = 0,
@@ -4197,7 +4271,7 @@ function NemoZLibrary:CreateWindow(config)
         })
         new("Frame", searchButton, {
             AnchorPoint = Vector2.new(0.5, 0.5),
-            Position = UDim2.fromOffset(20, 20),
+            Position = UDim2.fromOffset(22, 19),
             Size = UDim2.fromOffset(2, 7),
             Rotation = -45,
             BackgroundColor3 = WHITE,
@@ -4273,9 +4347,9 @@ function NemoZLibrary:CreateWindow(config)
             searchOpen = open
             local viewWidth = Header.AbsoluteSize.X
             local openWidth = math.clamp(math.floor(viewWidth * 0.57) - 24, 120, 190)
-            searchBox.Size = UDim2.fromOffset(openWidth - SEARCH_SIZE - 12, SEARCH_SIZE)
+            searchBox.Size = UDim2.fromOffset(openWidth - SEARCH_W - 12, SEARCH_H)
             tween(searchPill, 0.22, {
-                Size = UDim2.fromOffset(open and openWidth or SEARCH_SIZE, SEARCH_SIZE)
+                Size = UDim2.fromOffset(open and openWidth or SEARCH_W, SEARCH_H)
             }, Enum.EasingStyle.Quint)
             -- The title would sit under the opened pill, so it fades out while open
             tween(Title, 0.15, {TextTransparency = open and 1 or 0})
