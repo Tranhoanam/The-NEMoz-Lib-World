@@ -267,6 +267,390 @@ end
 
 NemoZLibrary.FeatureGuard = FeatureGuard
 
+-- ===== GIF support (lightweight) =====
+-- Roblox ImageLabel cannot play .gif files, so a downloaded GIF is decoded in Lua, downscaled and
+-- re-encoded as a few small PNG frames that are then flipped at a low frame rate.
+local GIF_MAX_PIXELS = 250000        -- canvas limit (about 500x500); bigger GIFs are rejected
+local GIF_MAX_DIM = 160              -- output frames are downscaled to at most this size
+local GIF_MAX_DECODE_FRAMES = 120    -- frames walked while compositing
+local GIF_MAX_OUT_FRAMES = 24        -- frames kept for playback
+local GIF_HEAVY_BYTES = 3000000      -- heavier files fall back to a single static frame
+
+local CRC_TABLE = nil
+local function crc32(str)
+    if not CRC_TABLE then
+        CRC_TABLE = {}
+        for n = 0, 255 do
+            local c = n
+            for _ = 1, 8 do
+                if bit32.band(c, 1) == 1 then
+                    c = bit32.bxor(0xEDB88320, bit32.rshift(c, 1))
+                else
+                    c = bit32.rshift(c, 1)
+                end
+            end
+            CRC_TABLE[n] = c
+        end
+    end
+    local crc = 0xFFFFFFFF
+    local byte = string.byte
+    for i = 1, #str do
+        crc = bit32.bxor(CRC_TABLE[bit32.band(bit32.bxor(crc, byte(str, i)), 0xFF)], bit32.rshift(crc, 8))
+    end
+    return bit32.bxor(crc, 0xFFFFFFFF)
+end
+
+local function be32(n)
+    return string.char(
+        bit32.band(bit32.rshift(n, 24), 255),
+        bit32.band(bit32.rshift(n, 16), 255),
+        bit32.band(bit32.rshift(n, 8), 255),
+        bit32.band(n, 255)
+    )
+end
+
+local function pngChunk(kind, data)
+    return be32(#data) .. kind .. data .. be32(crc32(kind .. data))
+end
+
+-- rgbaRows: array of row strings (each w*4 bytes). Uses uncompressed (stored) deflate blocks.
+local function encodePng(w, h, rgbaRows)
+    local rawParts = table.create(h)
+    for y = 1, h do
+        rawParts[y] = "\0" .. rgbaRows[y]
+    end
+    local raw = table.concat(rawParts)
+
+    local a, b = 1, 0
+    local byte = string.byte
+    for i = 1, #raw do
+        a = (a + byte(raw, i)) % 65521
+        b = (b + a) % 65521
+    end
+
+    local z = {"\120\1"}
+    local p, len = 1, #raw
+    while p <= len do
+        local n = math.min(65535, len - p + 1)
+        local final = (p + n - 1 >= len) and 1 or 0
+        local nlen = 65535 - n
+        z[#z + 1] = string.char(final, n % 256, bit32.rshift(n, 8), nlen % 256, bit32.rshift(nlen, 8))
+        z[#z + 1] = raw:sub(p, p + n - 1)
+        p = p + n
+    end
+    z[#z + 1] = be32(b * 65536 + a)
+
+    return "\137PNG\r\n\26\n"
+        .. pngChunk("IHDR", be32(w) .. be32(h) .. string.char(8, 6, 0, 0, 0))
+        .. pngChunk("IDAT", table.concat(z))
+        .. pngChunk("IEND", "")
+end
+
+local function lzwDecode(data, minCode, total, tick)
+    local byte = string.byte
+    local clear = 2 ^ minCode
+    local eoi = clear + 1
+    local nextCode = eoi + 1
+    local size = minCode + 1
+    local mask = 2 ^ size - 1
+    local prefix, suffix = {}, {}
+    local out = table.create(total, 0)
+    local outN = 0
+    local bitBuf, bitCnt, dpos, dlen = 0, 0, 1, #data
+    local prev, prevFirst = nil, 0
+    local stack = {}
+    local sinceYield = 0
+
+    while outN < total do
+        while bitCnt < size do
+            if dpos > dlen then
+                return out, outN
+            end
+            bitBuf = bit32.bor(bitBuf, bit32.lshift(byte(data, dpos), bitCnt))
+            bitCnt += 8
+            dpos += 1
+        end
+        local code = bit32.band(bitBuf, mask)
+        bitBuf = bit32.rshift(bitBuf, size)
+        bitCnt -= size
+
+        if code == clear then
+            size = minCode + 1
+            mask = 2 ^ size - 1
+            nextCode = eoi + 1
+            prev = nil
+        elseif code == eoi then
+            break
+        elseif prev == nil then
+            outN += 1
+            out[outN] = code
+            prev, prevFirst = code, code
+        else
+            local c = code
+            local sp = 0
+            if c >= nextCode then
+                sp += 1
+                stack[sp] = prevFirst
+                c = prev
+            end
+            while c >= clear do
+                sp += 1
+                stack[sp] = suffix[c]
+                c = prefix[c]
+            end
+            sp += 1
+            stack[sp] = c
+            local first = c
+            for i = sp, 1, -1 do
+                if outN >= total then break end
+                outN += 1
+                out[outN] = stack[i]
+            end
+            if nextCode < 4096 then
+                prefix[nextCode] = prev
+                suffix[nextCode] = first
+                nextCode += 1
+                if nextCode > mask and size < 12 then
+                    size += 1
+                    mask = 2 ^ size - 1
+                end
+            end
+            prev, prevFirst = code, first
+            sinceYield += sp
+            if sinceYield > 20000 then
+                sinceYield = 0
+                if tick() then return nil end
+            end
+        end
+    end
+    return out, outN
+end
+
+-- Returns {pngs = {...}, frameTime = seconds} or nil. shouldAbort() is polled between slices of work.
+local function decodeGifToPng(bytes, shouldAbort)
+    local byte, sub = string.byte, string.sub
+    if #bytes < 14 then return nil end
+    local sig = sub(bytes, 1, 6)
+    if sig ~= "GIF87a" and sig ~= "GIF89a" then return nil end
+
+    local W = byte(bytes, 7) + byte(bytes, 8) * 256
+    local H = byte(bytes, 9) + byte(bytes, 10) * 256
+    if W <= 0 or H <= 0 or W * H > GIF_MAX_PIXELS then return nil end
+
+    local function tick()
+        task.wait()
+        return shouldAbort and shouldAbort() or false
+    end
+
+    local flags = byte(bytes, 11)
+    local pos = 14
+    local globalPal = nil
+    if flags >= 128 then
+        local n = 2 ^ (bit32.band(flags, 7) + 1)
+        globalPal = {}
+        for i = 0, n - 1 do
+            globalPal[i] = byte(bytes, pos) * 65536 + byte(bytes, pos + 1) * 256 + byte(bytes, pos + 2)
+            pos += 3
+        end
+    end
+    local bodyStart = pos
+
+    -- Pre-scan: count frames so we can choose a sampling stride
+    local frameCount = 0
+    do
+        local p = bodyStart
+        local len = #bytes
+        while p <= len do
+            local block = byte(bytes, p)
+            p += 1
+            if block == 0x21 then
+                p += 1
+                while true do
+                    local sz = byte(bytes, p)
+                    p += 1
+                    if not sz or sz == 0 then break end
+                    p += sz
+                end
+            elseif block == 0x2C then
+                frameCount += 1
+                local ip = byte(bytes, p + 8) or 0
+                p += 9
+                if ip >= 128 then
+                    p += 3 * 2 ^ (bit32.band(ip, 7) + 1)
+                end
+                p += 1
+                while true do
+                    local sz = byte(bytes, p)
+                    p += 1
+                    if not sz or sz == 0 then break end
+                    p += sz
+                end
+            else
+                break
+            end
+        end
+    end
+    if frameCount == 0 then return nil end
+
+    local maxDecode = GIF_MAX_DECODE_FRAMES
+    if #bytes > GIF_HEAVY_BYTES then
+        maxDecode = 1 -- too heavy: keep one stable static frame
+    end
+    local effective = math.min(frameCount, maxDecode)
+    local stride = math.max(1, math.ceil(effective / GIF_MAX_OUT_FRAMES))
+    local step = math.max(1, math.ceil(math.max(W, H) / GIF_MAX_DIM))
+    local outW = math.ceil(W / step)
+    local outH = math.ceil(H / step)
+
+    local canvas = table.create(W * H, 0) -- 0 = transparent, else rgb + 2^24
+    local pngs, totalDelay = {}, 0
+    local gcDisposal, gcTransp, gcDelay = 0, nil, 10
+    local decoded = 0
+    local interlaceStarts = {0, 4, 2, 1}
+    local interlaceSteps = {8, 8, 4, 2}
+    pos = bodyStart
+    local len = #bytes
+
+    while pos <= len and decoded < effective do
+        local block = byte(bytes, pos)
+        pos += 1
+        if block == 0x21 then
+            local label = byte(bytes, pos)
+            pos += 1
+            if label == 0xF9 then
+                local packed = byte(bytes, pos + 1) or 0
+                gcDisposal = bit32.band(bit32.rshift(packed, 2), 7)
+                gcDelay = (byte(bytes, pos + 2) or 0) + (byte(bytes, pos + 3) or 0) * 256
+                gcTransp = (packed % 2 == 1) and byte(bytes, pos + 4) or nil
+            end
+            while true do
+                local sz = byte(bytes, pos)
+                pos += 1
+                if not sz or sz == 0 then break end
+                pos += sz
+            end
+        elseif block == 0x2C then
+            local ix = byte(bytes, pos) + byte(bytes, pos + 1) * 256
+            local iy = byte(bytes, pos + 2) + byte(bytes, pos + 3) * 256
+            local iw = byte(bytes, pos + 4) + byte(bytes, pos + 5) * 256
+            local ih = byte(bytes, pos + 6) + byte(bytes, pos + 7) * 256
+            local ip = byte(bytes, pos + 8)
+            pos += 9
+
+            local pal = globalPal
+            if ip >= 128 then
+                pal = {}
+                local n = 2 ^ (bit32.band(ip, 7) + 1)
+                for i = 0, n - 1 do
+                    pal[i] = byte(bytes, pos) * 65536 + byte(bytes, pos + 1) * 256 + byte(bytes, pos + 2)
+                    pos += 3
+                end
+            end
+            local interlaced = bit32.band(ip, 64) ~= 0
+            local minCode = byte(bytes, pos)
+            pos += 1
+
+            local chunks = {}
+            while true do
+                local sz = byte(bytes, pos)
+                pos += 1
+                if not sz or sz == 0 then break end
+                chunks[#chunks + 1] = sub(bytes, pos, pos + sz - 1)
+                pos += sz
+            end
+
+            if not pal or not minCode or iw <= 0 or ih <= 0 then
+                return (#pngs > 0) and {pngs = pngs, frameTime = 0.125} or nil
+            end
+
+            local indices, got = lzwDecode(table.concat(chunks), minCode, iw * ih, tick)
+            if not indices then return nil end
+
+            local prevCanvas = nil
+            if gcDisposal == 3 then
+                prevCanvas = table.clone(canvas)
+            end
+
+            -- Map decoded rows to real rows (handles interlacing)
+            local rowMap = {}
+            if interlaced then
+                local r = 0
+                for pass = 1, 4 do
+                    local y = interlaceStarts[pass]
+                    while y < ih do
+                        rowMap[r] = y
+                        r += 1
+                        y += interlaceSteps[pass]
+                    end
+                end
+            end
+
+            for k = 0, got - 1 do
+                local idx = indices[k + 1]
+                if idx ~= gcTransp then
+                    local row = k // iw
+                    local col = k - row * iw
+                    local realRow = interlaced and (rowMap[row] or row) or row
+                    local cx, cy = ix + col, iy + realRow
+                    if cx < W and cy < H then
+                        local color = pal[idx]
+                        if color then
+                            canvas[cy * W + cx + 1] = color + 16777216
+                        end
+                    end
+                end
+                if k % 30000 == 29999 and tick() then return nil end
+            end
+
+            decoded += 1
+            local delay = (gcDelay > 0 and gcDelay or 10) / 100
+            totalDelay += delay
+
+            if (decoded - 1) % stride == 0 and #pngs < GIF_MAX_OUT_FRAMES then
+                local rows = table.create(outH)
+                for oy = 0, outH - 1 do
+                    local srcRow = math.min(oy * step, H - 1) * W
+                    local px = table.create(outW)
+                    for ox = 0, outW - 1 do
+                        local v = canvas[srcRow + math.min(ox * step, W - 1) + 1]
+                        if v == 0 then
+                            px[ox + 1] = "\0\0\0\0"
+                        else
+                            px[ox + 1] = string.char(
+                                bit32.band(bit32.rshift(v, 16), 255),
+                                bit32.band(bit32.rshift(v, 8), 255),
+                                bit32.band(v, 255),
+                                255
+                            )
+                        end
+                    end
+                    rows[oy + 1] = table.concat(px)
+                end
+                pngs[#pngs + 1] = encodePng(outW, outH, rows)
+                if tick() then return nil end
+            end
+
+            -- Apply this frame's disposal before the next one
+            if gcDisposal == 2 then
+                for yy = iy, math.min(iy + ih, H) - 1 do
+                    for xx = ix, math.min(ix + iw, W) - 1 do
+                        canvas[yy * W + xx + 1] = 0
+                    end
+                end
+            elseif gcDisposal == 3 and prevCanvas then
+                canvas = prevCanvas
+            end
+            gcDisposal, gcTransp, gcDelay = 0, nil, 10
+        else
+            break
+        end
+    end
+
+    if #pngs == 0 then return nil end
+    local frameTime = math.clamp(totalDelay / math.max(effective, 1) * stride, 0.083, 0.25)
+    return {pngs = pngs, frameTime = frameTime}
+end
+
 local function getViewportSize()
     local camera = workspace.CurrentCamera
     if camera and camera.ViewportSize.X > 0 and camera.ViewportSize.Y > 0 then
@@ -574,6 +958,74 @@ function NemoZLibrary:CreateWindow(config)
         return gradients
     end
     
+    -- ===== GIF playback helpers =====
+    local GifCache = {}
+    local GifTokens = setmetatable({}, {__mode = "k"})
+
+    local function isGuiShown(obj)
+        local cur = obj
+        while cur and cur ~= game do
+            if cur:IsA("GuiObject") and not cur.Visible then
+                return false
+            end
+            if cur:IsA("ScreenGui") and not cur.Enabled then
+                return false
+            end
+            cur = cur.Parent
+        end
+        return cur == game
+    end
+
+    local function stopGif(label)
+        if label then
+            GifTokens[label] = (GifTokens[label] or 0) + 1
+        end
+    end
+
+    -- Flips the label through meta.frames at a low rate. Pauses while hidden; ends on token change,
+    -- label destroyed, or session teardown.
+    local function playGif(label, meta)
+        stopGif(label)
+        if not label or not meta or not meta.frames or #meta.frames < 2 then return end
+        local token = GifTokens[label]
+        local frames = meta.frames
+        local frameTime = meta.frameTime or 0.125
+        task.spawn(function()
+            local index = 1
+            while true do
+                if isSessionStale() or GifTokens[label] ~= token or not label:IsDescendantOf(game) then
+                    return
+                end
+                if isGuiShown(label) then
+                    index = index % #frames + 1
+                    label.Image = frames[index]
+                    task.wait(frameTime)
+                else
+                    task.wait(0.3)
+                end
+            end
+        end)
+    end
+
+    local function buildGifMeta(bytes, url)
+        local result = decodeGifToPng(bytes, isSessionStale)
+        if not result or #result.pngs == 0 then return nil end
+        local hash = 0
+        for idx = 1, #url do
+            hash = (hash * 31 + string.byte(url, idx)) % 2147483647
+        end
+        local frames = {}
+        for i, png in ipairs(result.pngs) do
+            if isSessionStale() then return nil end
+            local name = string.format("NemoZ_Gif_%08x_%d.png", hash, i)
+            if not pcall(writefile, name, png) then return nil end
+            local okAsset, uri = pcall(getcustomasset, name)
+            if not okAsset or type(uri) ~= "string" or uri == "" then return nil end
+            frames[i] = uri
+        end
+        return {frames = frames, frameTime = result.frameTime}
+    end
+
     local function resolveImageConnection(rawInput, onResolved)
         if rawInput == nil then
             onResolved("")
@@ -597,6 +1049,11 @@ function NemoZLibrary:CreateWindow(config)
         end
 
         if str:lower():match("^https?://") then
+            local cachedGif = GifCache[str]
+            if cachedGif then
+                onResolved(cachedGif.frames[1], cachedGif)
+                return
+            end
             onResolved("")
 
             task.spawn(function()
@@ -635,6 +1092,22 @@ function NemoZLibrary:CreateWindow(config)
                 end
 
                 if not bytes or isSessionStale() then
+                    return
+                end
+
+                -- GIF: detected by signature (GIF87a / GIF89a); anything unusable leaves the image empty
+                local head = bytes:sub(1, 6)
+                local isGif = (head == "GIF87a" or head == "GIF89a")
+                if isGif then
+                    if not (writefile and getcustomasset) then return end
+                    local meta = buildGifMeta(bytes, chosenUrl)
+                    if meta and not isSessionStale() then
+                        GifCache[str] = meta
+                        onResolved(meta.frames[1], meta)
+                    end
+                    return
+                end
+                if chosenUrl:lower():match("%.gif") then
                     return
                 end
 
@@ -825,16 +1298,22 @@ function NemoZLibrary:CreateWindow(config)
             end)
 
             -- Also used by Home media to swap the picture of a live floating image
-            applyFloatSource = function(src)
+            local floatRequestId = 0
+            applyFloatSource = function(src, gifMeta)
                 if not (floatImage and floatImage.Parent and floatRoot and floatRoot.Parent) then return end
+                floatRequestId += 1
+                local myRequest = floatRequestId
+                stopGif(floatImage)
                 if src == nil or tostring(src) == "" then
                     floatImage.Image = ""
                     floatRoot.Visible = false
                     return
                 end
-                resolveImageConnection(src, function(resolvedAsset)
+                resolveImageConnection(src, function(resolvedAsset, meta)
+                    if myRequest ~= floatRequestId then return end
                     if floatImage and floatImage.Parent and floatRoot and floatRoot.Parent then
                         floatImage.Image = resolvedAsset or ""
+                        playGif(floatImage, meta or gifMeta)
                         fitFloatingImageAspect()
                         -- Fallback poll in case ContentImageSize has no change signal here
                         task.spawn(function()
@@ -851,7 +1330,7 @@ function NemoZLibrary:CreateWindow(config)
                     end
                 end)
             end
-            applyFloatSource(spec.Image)
+            applyFloatSource(spec.Image, spec.GifMeta)
         else
             floatBtn = new("TextButton", floatRoot, {
                 Size = UDim2.new(1, 0, 1, 0),
@@ -1278,6 +1757,7 @@ function NemoZLibrary:CreateWindow(config)
             Label = entry.Label,
             Image = entry.Image,
             NoSave = entry.NoSave,
+            GifMeta = entry.GifMeta,
             OnTrigger = entry.OnTrigger,
             GetActiveState = entry.GetActiveState
         })
@@ -2718,28 +3198,40 @@ function NemoZLibrary:CreateWindow(config)
 
             local currentSource = imageConnection
             local resolvedSource = nil
+            local currentMeta = nil
+            local requestId = 0
             local entry = nil
 
             local function applyImageSource(nextSource)
                 currentSource = nextSource
                 resolvedSource = nil
+                currentMeta = nil
+                requestId += 1
+                local myRequest = requestId
+                stopGif(imageLabel)
                 if entry then
                     entry.Image = currentSource
+                    entry.GifMeta = nil
                 end
                 if nextSource == nil or tostring(nextSource) == "" then
                     imageLabel.Image = ""
                     refreshFloatingButtonsForElement(elementId)
                     return
                 end
-                resolveImageConnection(nextSource, function(resolvedAsset)
+                resolveImageConnection(nextSource, function(resolvedAsset, meta)
+                    -- Ignore answers that belong to an older source
+                    if myRequest ~= requestId then return end
                     if resolvedAsset and resolvedAsset ~= "" then
                         resolvedSource = resolvedAsset
+                        currentMeta = meta
                         if entry then
                             entry.Image = resolvedAsset
+                            entry.GifMeta = meta
                         end
                     end
                     if imageLabel and imageLabel.Parent then
-                        imageLabel.Image = resolvedAsset
+                        imageLabel.Image = resolvedAsset or ""
+                        playGif(imageLabel, meta)
                     end
                     refreshFloatingButtonsForElement(elementId)
                 end)
@@ -2754,6 +3246,7 @@ function NemoZLibrary:CreateWindow(config)
                 }
                 attachFiveSecondHoldToCreateFloat(container, imageName or "Image", homeFlag, function()
                     entry.Image = resolvedSource or currentSource
+                    entry.GifMeta = currentMeta
                     createFloatingFromEntry(elementId, entry)
                 end)
                 registerFloatingSource(elementId, entry)
@@ -2765,6 +3258,9 @@ function NemoZLibrary:CreateWindow(config)
                 Instance = container,
                 GetSource = function()
                     return resolvedSource or currentSource
+                end,
+                GetMeta = function()
+                    return currentMeta
                 end,
                 SetImage = function(_, nextSource, nextCaption)
                     if nextCaption ~= nil and captionLabel then
@@ -3216,7 +3712,7 @@ function NemoZLibrary:CreateWindow(config)
             end
         end
 
-        local mediaContainer = HomeApi:CreateTextBox("Image ID/HTTP(.jpg/.jpeg/.png)", "ID or http", function(text)
+        local mediaContainer = HomeApi:CreateTextBox("Image ID/HTTP(.jpg/.jpeg/.png/.gif)", "ID or http", function(text)
             HomeMediaSource = tostring(text or ""):match("^%s*(.-)%s*$")
             scheduleSave()
             applyHomeMediaSource(HomeMediaSource)
@@ -3237,6 +3733,7 @@ function NemoZLibrary:CreateWindow(config)
                 Type = "Image",
                 Label = "Home Media",
                 Image = homeMedia:GetSource() or source,
+                GifMeta = homeMedia:GetMeta(),
                 NoSave = true,
                 OnTrigger = function() end
             })
