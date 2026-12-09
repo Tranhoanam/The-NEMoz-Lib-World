@@ -380,13 +380,16 @@ function NemoZLibrary:CreateWindow(config)
     local ElementIdCounts = {}
     local AllFloatingAuras = {}
     local historyLoaded = false
+    local HomeMediaSource = ""
+    local HOME_MEDIA_FLOAT_ID = "Home/MediaImage"
 
     local function saveConfig()
         pcall(function()
             local data = {
                 Primary = toRGB(Theme.Primary),
                 Background = toRGB(Theme.Background),
-                SaveHistory = SaveHistoryEnabled
+                SaveHistory = SaveHistoryEnabled,
+                HomeMediaSource = HomeMediaSource
             }
             if SaveHistoryEnabled then
                 data.ElementStates = SavedElementStates
@@ -409,6 +412,10 @@ function NemoZLibrary:CreateWindow(config)
             end
             if type(data.Background) == "table" and #data.Background == 3 then
                 Theme.Background = fromRGBTable(data.Background)
+            end
+            -- Home media source is stored on its own key, independent of Save history
+            if type(data.HomeMediaSource) == "string" then
+                HomeMediaSource = data.HomeMediaSource
             end
             if not historyLoaded or forceHistory then
                 historyLoaded = true
@@ -496,12 +503,17 @@ function NemoZLibrary:CreateWindow(config)
         local floatingGui = TargetParent:FindFirstChild("NemoZ_FloatingGui")
         if floatingGui then
             for _, child in ipairs(floatingGui:GetChildren()) do
-                if child:IsA("GuiObject") then
+                -- The Home media float is independent of Save history and is never removed here
+                if child:IsA("GuiObject") and not child:GetAttribute("NemoZ_NoHistory") then
                     child:Destroy()
                 end
             end
         end
+        local keep = FloatingButtonRegistry[HOME_MEDIA_FLOAT_ID]
         FloatingButtonRegistry = {}
+        if keep then
+            FloatingButtonRegistry[HOME_MEDIA_FLOAT_ID] = keep
+        end
     end
 
     -- Aura helpers must be declared before createCompactFloatingButton uses them
@@ -733,6 +745,7 @@ function NemoZLibrary:CreateWindow(config)
         local floatBtn = nil
         local hitTarget = nil
         local floatConns = {}
+        local applyFloatSource = nil
         local lastAppliedW, lastAppliedH = nil, nil
 
         local function inspectImageDimensions(imgObj)
@@ -811,10 +824,15 @@ function NemoZLibrary:CreateWindow(config)
                 floatConns[#floatConns + 1] = floatImage:GetPropertyChangedSignal("ContentImageSize"):Connect(fitFloatingImageAspect)
             end)
 
-            if spec.Image == nil or tostring(spec.Image) == "" then
-                floatRoot.Visible = false
-            else
-                resolveImageConnection(spec.Image, function(resolvedAsset)
+            -- Also used by Home media to swap the picture of a live floating image
+            applyFloatSource = function(src)
+                if not (floatImage and floatImage.Parent and floatRoot and floatRoot.Parent) then return end
+                if src == nil or tostring(src) == "" then
+                    floatImage.Image = ""
+                    floatRoot.Visible = false
+                    return
+                end
+                resolveImageConnection(src, function(resolvedAsset)
                     if floatImage and floatImage.Parent and floatRoot and floatRoot.Parent then
                         floatImage.Image = resolvedAsset or ""
                         fitFloatingImageAspect()
@@ -833,6 +851,7 @@ function NemoZLibrary:CreateWindow(config)
                     end
                 end)
             end
+            applyFloatSource(spec.Image)
         else
             floatBtn = new("TextButton", floatRoot, {
                 Size = UDim2.new(1, 0, 1, 0),
@@ -1017,7 +1036,11 @@ function NemoZLibrary:CreateWindow(config)
             }
         end
 
-        if SaveHistoryEnabled and elementId then
+        if spec.NoSave then
+            floatRoot:SetAttribute("NemoZ_NoHistory", true)
+        end
+
+        if SaveHistoryEnabled and elementId and not spec.NoSave then
             SavedFloatingButtons[elementId] = snapshot()
             scheduleSave()
         end
@@ -1143,7 +1166,8 @@ function NemoZLibrary:CreateWindow(config)
         local record = {
             Button = floatRoot,
             Refresh = refreshAppearance,
-            Snapshot = snapshot
+            Snapshot = snapshot,
+            SetImage = applyFloatSource
         }
 
         if elementId then
@@ -1253,6 +1277,7 @@ function NemoZLibrary:CreateWindow(config)
             ElementType = entry.Type,
             Label = entry.Label,
             Image = entry.Image,
+            NoSave = entry.NoSave,
             OnTrigger = entry.OnTrigger,
             GetActiveState = entry.GetActiveState
         })
@@ -1274,7 +1299,7 @@ function NemoZLibrary:CreateWindow(config)
         end
         for elementId, list in pairs(FloatingButtonRegistry) do
             for _, item in ipairs(list) do
-                if item.Button and item.Button.Parent and item.Snapshot then
+                if elementId ~= HOME_MEDIA_FLOAT_ID and item.Button and item.Button.Parent and item.Snapshot then
                     SavedFloatingButtons[elementId] = item.Snapshot()
                     break
                 end
@@ -2737,6 +2762,10 @@ function NemoZLibrary:CreateWindow(config)
             applyImageSource(imageConnection)
 
             local apiProxy = setmetatable({
+                Instance = container,
+                GetSource = function()
+                    return resolvedSource or currentSource
+                end,
                 SetImage = function(_, nextSource, nextCaption)
                     if nextCaption ~= nil and captionLabel then
                         captionLabel.Text = tostring(nextCaption)
@@ -3154,8 +3183,73 @@ function NemoZLibrary:CreateWindow(config)
 
         -- Everything in Home is created with isHome = true: never saved, never restored,
         -- and never turned into a floating button.
-        makeSection(HomePage, "History")
         local HomeApi = buildTabApi(HomePage, true, "Home")
+
+        -- Media: the source string is saved on its own key (like the theme colors);
+        -- the image itself and its floating copy are never saved.
+        makeSection(HomePage, "Media")
+
+        local function normalizeMediaSource(raw)
+            local str = tostring(raw or ""):match("^%s*(.-)%s*$")
+            if str == "" then return nil end
+            if str:match("^%d+$") then return str end
+            if str:lower():match("^rbxassetid://%d+$") then return str end
+            if str:lower():match("^https?://%S+$") then return str end
+            return nil
+        end
+
+        local homeMedia
+        local homeMediaBox
+
+        local function applyHomeMediaSource(raw)
+            local source = normalizeMediaSource(raw) or ""
+            if homeMedia then
+                homeMedia:SetImage(source)
+            end
+            local list = FloatingButtonRegistry[HOME_MEDIA_FLOAT_ID]
+            if list then
+                for _, item in ipairs(list) do
+                    if item.SetImage and item.Button and item.Button.Parent then
+                        pcall(item.SetImage, source)
+                    end
+                end
+            end
+        end
+
+        local mediaContainer = HomeApi:CreateTextBox("ID or http", "ID or http", function(text)
+            HomeMediaSource = tostring(text or ""):match("^%s*(.-)%s*$")
+            scheduleSave()
+            applyHomeMediaSource(HomeMediaSource)
+        end, true)
+        homeMediaBox = mediaContainer:FindFirstChildOfClass("TextBox")
+        if homeMediaBox then
+            homeMediaBox.Text = HomeMediaSource
+        end
+
+        homeMedia = HomeApi:CreateImage("Home Media", "", nil, true)
+        applyHomeMediaSource(HomeMediaSource)
+
+        -- Hold 5s on the image to create a floating copy (hold 5s on the copy removes it)
+        attachFiveSecondHoldToCreateFloat(homeMedia.Instance, "Home Media", false, function()
+            local source = normalizeMediaSource(HomeMediaSource)
+            if not source then return end
+            createFloatingFromEntry(HOME_MEDIA_FLOAT_ID, {
+                Type = "Image",
+                Label = "Home Media",
+                Image = homeMedia:GetSource() or source,
+                NoSave = true,
+                OnTrigger = function() end
+            })
+        end)
+
+        table.insert(HomePickers, function()
+            if homeMediaBox then
+                homeMediaBox.Text = HomeMediaSource
+            end
+            applyHomeMediaSource(HomeMediaSource)
+        end)
+
+        makeSection(HomePage, "History")
         HomeApi:CreateToggle("Save history", function(enabled)
             SaveHistoryEnabled = not not enabled
             if SaveHistoryEnabled then
@@ -3188,51 +3282,105 @@ function NemoZLibrary:CreateWindow(config)
     MiniScreenGui.Name = "NemoZ_DeltaCustomMiniMenu"
     MiniScreenGui.IgnoreGuiInset = true
 
+    local MINI_W, MINI_H = 135, 40
+    local MINI_WING = 14          -- size of the inverted (concave) corner wings
+    local MINI_TOP_EXT = 14       -- body extends above the screen edge so its top corners stay square at the top
+    local MINI_COLOR_TOP = Color3.fromRGB(18, 19, 23)
+    local MINI_COLOR_FREE = Color3.fromRGB(24, 26, 32)
+
+    -- Logical frame: only carries position/size and input; every visual lives in its children
     local MiniMainFrame = Instance.new("Frame", MiniScreenGui)
     MiniMainFrame.Name = "MainFrame"
-    MiniMainFrame.Size = UDim2.new(0, 135, 0, 40)
+    MiniMainFrame.Size = UDim2.new(0, MINI_W, 0, MINI_H)
     MiniMainFrame.Position = UDim2.new(0.5, -67, 0, 0)
-    MiniMainFrame.BackgroundColor3 = Color3.fromRGB(18, 19, 23)
+    MiniMainFrame.BackgroundTransparency = 1
     MiniMainFrame.BorderSizePixel = 0
     MiniMainFrame.Active = true
     MiniMainFrame.ZIndex = 2
     MiniMainFrame.Visible = false
 
-    local MiniUICorner = Instance.new("UICorner", MiniMainFrame)
+    local MiniBody = Instance.new("Frame", MiniMainFrame)
+    MiniBody.Name = "Body"
+    MiniBody.Size = UDim2.fromOffset(MINI_W, MINI_H + MINI_TOP_EXT)
+    MiniBody.Position = UDim2.fromOffset(0, -MINI_TOP_EXT)
+    MiniBody.BackgroundColor3 = MINI_COLOR_TOP
+    MiniBody.BorderSizePixel = 0
+    MiniBody.Active = false
+    MiniBody.ZIndex = 1
+
+    local MiniUICorner = Instance.new("UICorner", MiniBody)
     MiniUICorner.CornerRadius = UDim.new(0, 12)
 
-    local MiniUIStroke = Instance.new("UIStroke", MiniMainFrame)
+    local MiniUIStroke = Instance.new("UIStroke", MiniBody)
     MiniUIStroke.Thickness = 1
     MiniUIStroke.Color = Color3.fromRGB(45, 47, 56)
     MiniUIStroke.Transparency = 1
 
-    local MiniTopOverlay = Instance.new("Frame", MiniMainFrame)
-    MiniTopOverlay.Name = "TopOverlay"
-    MiniTopOverlay.Size = UDim2.new(1, 0, 0, 12)
-    MiniTopOverlay.Position = UDim2.new(0, 0, 0, 0)
-    MiniTopOverlay.BackgroundColor3 = Color3.fromRGB(18, 19, 23)
-    MiniTopOverlay.BorderSizePixel = 0
-    MiniTopOverlay.Visible = true
-    MiniTopOverlay.ZIndex = 1
+    -- Concave fillet wing: a clipped square whose filled part is the area outside a circle
+    -- centred on the square's lower outer corner (drawn as a thick UIStroke ring).
+    local MiniWings = {}
+    local function makeMiniWing(isLeft)
+        local holder = Instance.new("Frame", MiniMainFrame)
+        holder.Name = isLeft and "WingLeft" or "WingRight"
+        holder.AnchorPoint = Vector2.new(isLeft and 1 or 0, 0)
+        holder.Position = UDim2.new(isLeft and 0 or 1, 0, 0, 0)
+        holder.Size = UDim2.fromOffset(MINI_WING, MINI_WING)
+        holder.BackgroundTransparency = 1
+        holder.BorderSizePixel = 0
+        holder.ClipsDescendants = true
+        holder.Active = false
+        holder.Visible = false
+        holder.ZIndex = 1
 
-    local MiniDragButton = Instance.new("ImageButton", MiniMainFrame)
+        local scale = Instance.new("UIScale", holder)
+        scale.Scale = 0.001
+
+        local circle = Instance.new("Frame", holder)
+        circle.Size = UDim2.fromOffset(MINI_WING * 2, MINI_WING * 2)
+        circle.Position = UDim2.fromOffset(isLeft and -MINI_WING or 0, 0)
+        circle.BackgroundTransparency = 1
+        circle.BorderSizePixel = 0
+        circle.Active = false
+        local circleCorner = Instance.new("UICorner", circle)
+        circleCorner.CornerRadius = UDim.new(0.5, 0)
+        local ring = Instance.new("UIStroke", circle)
+        ring.Thickness = MINI_WING
+        ring.Color = MINI_COLOR_TOP
+        ring.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+
+        table.insert(MiniWings, {holder = holder, scale = scale})
+    end
+    makeMiniWing(true)
+    makeMiniWing(false)
+
+    -- Content is clipped to the body width so "open" slides into the drag icon when collapsed
+    local MiniContent = Instance.new("Frame", MiniMainFrame)
+    MiniContent.Name = "Content"
+    MiniContent.Size = UDim2.fromOffset(MINI_W, MINI_H)
+    MiniContent.BackgroundTransparency = 1
+    MiniContent.BorderSizePixel = 0
+    MiniContent.ClipsDescendants = true
+    MiniContent.Active = false
+    MiniContent.ZIndex = 3
+
+    local MiniDragButton = Instance.new("ImageButton", MiniContent)
     MiniDragButton.Name = "DragButton"
-    MiniDragButton.Size = UDim2.new(0, 42, 0, 40)
+    MiniDragButton.Size = UDim2.new(0, 40, 0, 40)
     MiniDragButton.Position = UDim2.new(0, 0, 0, 0)
     MiniDragButton.BackgroundTransparency = 1
     MiniDragButton.Image = "rbxassetid://94225529221725"
-    MiniDragButton.ZIndex = 3
+    MiniDragButton.ZIndex = 4
 
-    local MiniDivider = Instance.new("Frame", MiniMainFrame)
+    local MiniDivider = Instance.new("Frame", MiniContent)
     MiniDivider.Name = "Divider"
     MiniDivider.Size = UDim2.new(0, 1, 0, 20)
     MiniDivider.Position = UDim2.new(0, 42, 0, 10)
     MiniDivider.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
     MiniDivider.BackgroundTransparency = 0.8
     MiniDivider.BorderSizePixel = 0
-    MiniDivider.ZIndex = 3
+    MiniDivider.ZIndex = 4
 
-    local MiniOpenButton = Instance.new("TextButton", MiniMainFrame)
+    local MiniOpenButton = Instance.new("TextButton", MiniContent)
     MiniOpenButton.Name = "OpenButton"
     MiniOpenButton.Size = UDim2.new(0, 85, 0, 40)
     MiniOpenButton.Position = UDim2.new(0, 46, 0, 0)
@@ -3241,38 +3389,127 @@ function NemoZLibrary:CreateWindow(config)
     MiniOpenButton.TextColor3 = Color3.fromRGB(230, 235, 245)
     MiniOpenButton.TextSize = 15
     MiniOpenButton.Font = Enum.Font.GothamBold
-    MiniOpenButton.ZIndex = 3
+    MiniOpenButton.ZIndex = 4
+
+    -- Visual state machine: Dragging (circle) <-> Idle (pill), plus wings when docked at the top
+    local miniDragActive = false
+    local miniAtTop = true
+    local miniLastKey = nil
+    local miniWingToken = 0
+    local MINI_TWEEN = TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+
+    local function miniGo(inst, props, animate)
+        if animate then
+            TweenService:Create(inst, MINI_TWEEN, props):Play()
+        else
+            for key, value in pairs(props) do
+                inst[key] = value
+            end
+        end
+    end
+
+    local function applyMiniVisual(animate)
+        local key = tostring(miniDragActive) .. "|" .. tostring(miniAtTop)
+        if animate and key == miniLastKey then return end
+        miniLastKey = key
+
+        -- Expanded while idle, or while dragging along the top edge; a circle otherwise
+        local expanded = (not miniDragActive) or miniAtTop
+        local wingsOn = miniAtTop and not miniDragActive
+        local bodyW = expanded and MINI_W or MINI_H
+        local ext = miniAtTop and MINI_TOP_EXT or 0
+
+        miniGo(MiniBody, {
+            Size = UDim2.fromOffset(bodyW, MINI_H + ext),
+            Position = UDim2.fromOffset(0, -ext),
+            BackgroundColor3 = miniAtTop and MINI_COLOR_TOP or MINI_COLOR_FREE
+        }, animate)
+        miniGo(MiniUICorner, {CornerRadius = UDim.new(0, expanded and 12 or 20)}, animate)
+        miniGo(MiniContent, {Size = UDim2.fromOffset(bodyW, MINI_H)}, animate)
+        miniGo(MiniOpenButton, {
+            Position = UDim2.new(0, expanded and 46 or 4, 0, 0),
+            TextTransparency = expanded and 0 or 1
+        }, animate)
+        miniGo(MiniDivider, {BackgroundTransparency = expanded and 0.8 or 1}, animate)
+
+        miniWingToken += 1
+        local token = miniWingToken
+        if wingsOn then
+            local function showWings()
+                for _, wing in ipairs(MiniWings) do
+                    wing.holder.Visible = true
+                    if animate then
+                        TweenService:Create(wing.scale, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1}):Play()
+                    else
+                        wing.scale.Scale = 1
+                    end
+                end
+            end
+            if animate then
+                -- Wings pop in after "open" has slid out
+                task.delay(0.14, function()
+                    if token == miniWingToken and not isSessionStale() then
+                        showWings()
+                    end
+                end)
+            else
+                showWings()
+            end
+        else
+            for _, wing in ipairs(MiniWings) do
+                if animate then
+                    TweenService:Create(wing.scale, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Scale = 0.001}):Play()
+                else
+                    wing.scale.Scale = 0.001
+                end
+            end
+            local function hideWings()
+                if token == miniWingToken then
+                    for _, wing in ipairs(MiniWings) do
+                        wing.holder.Visible = false
+                    end
+                end
+            end
+            if animate then
+                task.delay(0.17, hideWings)
+            else
+                hideWings()
+            end
+        end
+    end
+    applyMiniVisual(false)
 
     local dragging, dragInput, dragStart, startPos
 
     local function updateMini(input)
+        local delta = input.Position - dragStart
+        -- A press without real movement is a click on "open", not a drag
+        if not miniDragActive then
+            if delta.Magnitude < 6 then return end
+            miniDragActive = true
+        end
+
         local vp = getViewportSize()
         local miniW = MiniMainFrame.Size.X.Offset
         local miniH = MiniMainFrame.Size.Y.Offset
-        local delta = input.Position - dragStart
         local baseX = startPos.X.Scale * vp.X + startPos.X.Offset
         local baseY = startPos.Y.Scale * vp.Y + startPos.Y.Offset
         local nextX = math.clamp(baseX + delta.X, 0, math.max(0, vp.X - miniW))
         local nextY = math.clamp(baseY + delta.Y, 0, math.max(0, vp.Y - miniH))
-        MiniUIStroke.Transparency = 1
 
-        if nextY <= 3 then
-            MiniMainFrame.BackgroundColor3 = Color3.fromRGB(18, 19, 23)
-            MiniTopOverlay.BackgroundColor3 = Color3.fromRGB(18, 19, 23)
-            MiniUICorner.CornerRadius = UDim.new(0, 12)
-            MiniTopOverlay.Visible = true
+        miniAtTop = nextY <= 3
+        if miniAtTop then
             MiniMainFrame.Position = UDim2.fromOffset(nextX, 0)
         else
-            MiniMainFrame.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
-            MiniUICorner.CornerRadius = UDim.new(0, 8)
-            MiniTopOverlay.Visible = false
             TweenService:Create(MiniMainFrame, TweenInfo.new(0.08), {Position = UDim2.fromOffset(nextX, nextY)}):Play()
         end
+        applyMiniVisual(true)
     end
 
     local function beginMiniDrag(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             dragging = true
+            miniDragActive = false
             dragStart = input.Position
             startPos = MiniMainFrame.Position
         end
@@ -3298,7 +3535,13 @@ function NemoZLibrary:CreateWindow(config)
         if isSessionStale() then return end
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             mainDragging = false
-            dragging = false
+            if dragging then
+                dragging = false
+                if miniDragActive then
+                    miniDragActive = false
+                    applyMiniVisual(true)
+                end
+            end
         end
     end))
     
@@ -3362,6 +3605,7 @@ function NemoZLibrary:CreateWindow(config)
     function Window:Center()
         mainDragging = false
         dragging = false
+        miniDragActive = false
         dragStart = nil
         startPos = nil
 
@@ -3379,12 +3623,9 @@ function NemoZLibrary:CreateWindow(config)
 
         local miniW = MiniMainFrame.Size.X.Offset
         local miniX = math.clamp((vp.X - miniW) * 0.5, 0, math.max(0, vp.X - miniW))
-        MiniUIStroke.Transparency = 1
-        MiniMainFrame.BackgroundColor3 = Color3.fromRGB(18, 19, 23)
-        MiniTopOverlay.BackgroundColor3 = Color3.fromRGB(18, 19, 23)
-        MiniUICorner.CornerRadius = UDim.new(0, 12)
-        MiniTopOverlay.Visible = true
         MiniMainFrame.Position = clampMiniFramePosition(UDim2.fromOffset(miniX, 0))
+        miniAtTop = true
+        applyMiniVisual(true)
 
         clampFloatingButtons()
 
