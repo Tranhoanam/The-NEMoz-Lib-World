@@ -693,7 +693,7 @@ function NemoZLibrary:CreateWindow(config)
             pcall(function() connection:Disconnect() end)
         end
         TrackedConnections = {}
-        for _, guiName in ipairs({"NemoZ_MainOnlyMenu", "NemoZ_DeltaCustomMiniMenu", "NemoZ_FloatingGui", "NemoZ_IntroScreen"}) do
+        for _, guiName in ipairs({"NemoZ_MainOnlyMenu", "NemoZ_DeltaCustomMiniMenu", "NemoZ_FloatingGui", "NemoZ_IntroScreen", "NemoZ_TextEditorGui"}) do
             local old = TargetParent:FindFirstChild(guiName)
             if old then pcall(function() old:Destroy() end) end
         end
@@ -1243,6 +1243,145 @@ function NemoZLibrary:CreateWindow(config)
         onResolved("")
     end
 
+    -- Large centered editor for the main CreateTextBox (independent from the small TextBox floating button)
+    local function closeLargeTextEditor()
+        local existing = TargetParent:FindFirstChild("NemoZ_TextEditorGui")
+        if existing then
+            existing:Destroy()
+        end
+    end
+
+    local function openLargeTextEditor(titleText, initialText, onCommit)
+        closeLargeTextEditor()
+
+        local gui = new("ScreenGui", TargetParent, {
+            Name = "NemoZ_TextEditorGui",
+            IgnoreGuiInset = true,
+            ResetOnSpawn = false,
+            DisplayOrder = 97,
+            ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+        })
+
+        local box
+        local committed = false
+        local function commit()
+            if committed then return end
+            committed = true
+            if onCommit and box then
+                pcall(onCommit, box.Text)
+            end
+        end
+        local function close()
+            commit()
+            if gui.Parent then
+                gui:Destroy()
+            end
+        end
+
+        -- Dark backdrop: highlights the writing area and closes the editor when tapped
+        local backdrop = new("TextButton", gui, {
+            Size = UDim2.new(1, 0, 1, 0),
+            BackgroundColor3 = BLACK,
+            BackgroundTransparency = 0.45,
+            BorderSizePixel = 0,
+            Text = "",
+            AutoButtonColor = false,
+            ZIndex = 1
+        })
+        backdrop.MouseButton1Click:Connect(close)
+
+        local panel = new("Frame", gui, {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(0.5, 0, 0.5, 0),
+            Size = UDim2.new(0.9, 0, 0.6, 0),
+            BackgroundColor3 = mix(Theme.Background, -0.2),
+            BorderSizePixel = 0,
+            Active = true,
+            ZIndex = 2
+        })
+        -- Stays inside the viewport on any screen while growing very wide on large ones
+        new("UISizeConstraint", panel, {
+            MinSize = Vector2.new(240, 170),
+            MaxSize = Vector2.new(760, 420)
+        })
+        round(panel, 14)
+        new("UIStroke", panel, {
+            Color = Theme.Primary,
+            Thickness = 1.5,
+            ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        })
+
+        new("TextLabel", panel, {
+            Position = UDim2.new(0, 16, 0, 10),
+            Size = UDim2.new(1, -120, 0, 24),
+            BackgroundTransparency = 1,
+            Text = tostring(titleText or "Text"),
+            TextColor3 = WHITE,
+            Font = Enum.Font.GothamBold,
+            TextSize = 14,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            ZIndex = 3
+        })
+
+        local doneButton = new("TextButton", panel, {
+            AnchorPoint = Vector2.new(1, 0),
+            Position = UDim2.new(1, -12, 0, 9),
+            Size = UDim2.fromOffset(64, 26),
+            BackgroundColor3 = Theme.Primary,
+            BorderSizePixel = 0,
+            Text = "Done",
+            TextColor3 = WHITE,
+            Font = Enum.Font.GothamBold,
+            TextSize = 12,
+            AutoButtonColor = false,
+            ZIndex = 3
+        })
+        round(doneButton, 8)
+        doneButton.MouseButton1Click:Connect(close)
+
+        -- Long text wraps naturally; the ScrollingFrame scrolls vertically once it outgrows the panel
+        local scroll = new("ScrollingFrame", panel, {
+            Position = UDim2.new(0, 12, 0, 44),
+            Size = UDim2.new(1, -24, 1, -56),
+            BackgroundColor3 = mix(Theme.Background, -0.4),
+            BorderSizePixel = 0,
+            ScrollBarThickness = 4,
+            ScrollingDirection = Enum.ScrollingDirection.Y,
+            CanvasSize = UDim2.new(0, 0, 0, 0),
+            AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            ClipsDescendants = true,
+            ZIndex = 3
+        })
+        round(scroll, 10)
+
+        box = new("TextBox", scroll, {
+            Position = UDim2.new(0, 8, 0, 0),
+            Size = UDim2.new(1, -16, 1, 0),
+            AutomaticSize = Enum.AutomaticSize.Y,
+            BackgroundTransparency = 1,
+            Text = tostring(initialText or ""),
+            PlaceholderText = "Type...",
+            PlaceholderColor3 = MUTED,
+            TextColor3 = WHITE,
+            Font = Enum.Font.Gotham,
+            TextSize = 14,
+            MultiLine = true,
+            TextWrapped = true,
+            ClearTextOnFocus = false,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextYAlignment = Enum.TextYAlignment.Top,
+            ZIndex = 4
+        })
+        new("UIPadding", box, {PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6)})
+
+        task.defer(function()
+            if box.Parent then
+                pcall(function() box:CaptureFocus() end)
+            end
+        end)
+    end
+
     local function createCompactFloatingButton(spec)
         local labelText = spec.Label or "Action"
         local onTrigger = spec.OnTrigger
@@ -1250,6 +1389,8 @@ function NemoZLibrary:CreateWindow(config)
         local elementId = spec.ElementId
         local elementType = spec.ElementType or "Button"
         local isImageFloat = (elementType == "Image")
+        local isButtonFloat = (elementType == "Button")
+        local floatHover = false
         local imageAsset = ""
         if spec.Image ~= nil and tostring(spec.Image) ~= "" then
             imageAsset = (type(spec.Image) == "number" or tostring(spec.Image):match("^%d+$"))
@@ -1618,10 +1759,19 @@ function NemoZLibrary:CreateWindow(config)
                     stroke.Thickness = 1.6
                 end
             elseif floatBtn then
-                floatBtn.BackgroundColor3 = isOn and Theme.Primary or mix(Theme.Background, -0.2)
-                if stroke then
-                    stroke.Color = isOn and mix(Theme.Primary, 0.25) or mix(Theme.Background, 0.18)
-                    stroke.Thickness = 1.3
+                if isButtonFloat and floatHover then
+                    -- Color Fill hover: base turns to the accent color and the border brightens
+                    floatBtn.BackgroundColor3 = Theme.Primary
+                    if stroke then
+                        stroke.Color = mix(Theme.Primary, 0.45)
+                        stroke.Thickness = 1.8
+                    end
+                else
+                    floatBtn.BackgroundColor3 = isOn and Theme.Primary or mix(Theme.Background, -0.2)
+                    if stroke then
+                        stroke.Color = isOn and mix(Theme.Primary, 0.25) or mix(Theme.Background, 0.18)
+                        stroke.Thickness = 1.3
+                    end
                 end
             end
             if elementType == "TextBox" and not isEditingText then
@@ -1636,6 +1786,40 @@ function NemoZLibrary:CreateWindow(config)
         end
         onTheme(refreshAppearance, floatRoot)
         
+        -- Click confirmation (Button floats only): a rounded aura starts just outside the border,
+        -- shrinks into the button and fades, with a short border flash. The temporary layer is destroyed.
+        local function playFloatClickAura()
+            if not floatRoot.Parent then return end
+            local ring = new("Frame", floatRoot, {
+                Size = UDim2.new(1, 14, 1, 14),
+                Position = UDim2.new(0, -7, 0, -7),
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0,
+                Active = false,
+                ZIndex = 8
+            })
+            round(ring, 12)
+            local ringStroke = new("UIStroke", ring, {
+                Color = mix(Theme.Primary, 0.35),
+                Thickness = 3,
+                Transparency = 0.1,
+                ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+            })
+            local info = TweenInfo.new(0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+            TweenService:Create(ring, info, {
+                Size = UDim2.new(1, -6, 1, -6),
+                Position = UDim2.new(0, 3, 0, 3)
+            }):Play()
+            TweenService:Create(ringStroke, info, {Transparency = 1}):Play()
+            stroke.Thickness = 2.6
+            tween(stroke, 0.3, {Thickness = floatHover and 1.8 or 1.3})
+            task.delay(0.32, function()
+                if ring.Parent then
+                    ring:Destroy()
+                end
+            end)
+        end
+
         local function snapshot()
             return {
                 ElementId = elementId,
@@ -1753,6 +1937,9 @@ function NemoZLibrary:CreateWindow(config)
                     if elementType == "TextBox" then
                         beginInlineTextEdit()
                     elseif onTrigger then
+                        if isButtonFloat then
+                            playFloatClickAura()
+                        end
                         pcall(onTrigger)
                         refreshFloatingButtonsForElement(elementId)
                     end
@@ -1773,6 +1960,24 @@ function NemoZLibrary:CreateWindow(config)
                 end
             end
         end)
+
+        if isButtonFloat and floatBtn then
+            floatBtn.MouseEnter:Connect(function()
+                if floatDragging then return end
+                floatHover = true
+                tween(floatBtn, 0.18, {BackgroundColor3 = Theme.Primary})
+                tween(stroke, 0.18, {Color = mix(Theme.Primary, 0.45), Thickness = 1.8})
+            end)
+            floatBtn.MouseLeave:Connect(function()
+                floatHover = false
+                local isOn = getActiveState and getActiveState() or false
+                tween(floatBtn, 0.2, {BackgroundColor3 = isOn and Theme.Primary or mix(Theme.Background, -0.2)})
+                tween(stroke, 0.2, {
+                    Color = isOn and mix(Theme.Primary, 0.25) or mix(Theme.Background, 0.18),
+                    Thickness = 1.3
+                })
+            end)
+        end
 
         local record = {
             Button = floatRoot,
@@ -2504,7 +2709,7 @@ function NemoZLibrary:CreateWindow(config)
         task.delay(TOTAL + 1.5, finish)
     end
 
-    for _, guiName in ipairs({"NemoZ_MainOnlyMenu", "NemoZ_DeltaCustomMiniMenu", "NemoZ_FloatingGui"}) do
+    for _, guiName in ipairs({"NemoZ_MainOnlyMenu", "NemoZ_DeltaCustomMiniMenu", "NemoZ_FloatingGui", "NemoZ_TextEditorGui"}) do
         local old = TargetParent:FindFirstChild(guiName)
         if old then old:Destroy() end
     end
@@ -2827,11 +3032,55 @@ function NemoZLibrary:CreateWindow(config)
             return makeSection(page, sectionName)
         end
 
+        -- Outer aura "flash": both aura layers glow brighter on press, then settle back
+        local function flashHolderAura(holder)
+            for index = 1, #COMPONENT_TRANSPARENCY do
+                local layer = holder:FindFirstChild("Aura" .. index)
+                if layer then
+                    local base = COMPONENT_TRANSPARENCY[index]
+                    layer.BackgroundTransparency = math.max(0, base - 0.4)
+                    TweenService:Create(layer, TweenInfo.new(0.55, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                        BackgroundTransparency = base
+                    }):Play()
+                end
+            end
+        end
+
+        -- Inner "sweep wave": a thin tilted light band crossing the clipped button; destroyed afterwards
+        local function playSweepWave(btn)
+            local wave = new("Frame", btn, {
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.new(-0.2, 0, 0.5, 0),
+                Size = UDim2.new(0.3, 0, 1.8, 0),
+                Rotation = 16,
+                BackgroundColor3 = WHITE,
+                BorderSizePixel = 0,
+                Active = false,
+                ZIndex = 5
+            })
+            new("UIGradient", wave, {
+                Transparency = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 1),
+                    NumberSequenceKeypoint.new(0.5, 0.35),
+                    NumberSequenceKeypoint.new(1, 1)
+                })
+            })
+            TweenService:Create(wave, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                Position = UDim2.new(1.2, 0, 0.5, 0)
+            }):Play()
+            task.delay(0.4, function()
+                if wave.Parent then
+                    wave:Destroy()
+                end
+            end)
+        end
+
         function TabData:CreateButton(btnName, callback, forceHome)
             local homeFlag = resolveHome(forceHome)
             local elementId = makeElementId("Button", btnName)
             local holder = createHolder(45, 8)
             local btn = createSurface(holder, "TextButton", {
+                ClipsDescendants = true,
                 Text = "  " .. btnName,
                 TextColor3 = WHITE,
                 Font = Enum.Font.GothamMedium,
@@ -2865,8 +3114,15 @@ function NemoZLibrary:CreateWindow(config)
                 createFloatingFromEntry(elementId, entry)
             end)
 
+            local btnStroke = btn:FindFirstChildOfClass("UIStroke")
             btn.MouseButton1Click:Connect(function()
                 if wasHold() then return end
+                playSweepWave(btn)
+                flashHolderAura(holder)
+                if btnStroke then
+                    btnStroke.Thickness = 2.8
+                    tween(btnStroke, 0.4, {Thickness = 1.5})
+                end
                 trigger()
             end)
 
@@ -2889,12 +3145,29 @@ function NemoZLibrary:CreateWindow(config)
                 AutoButtonColor = false
             })
 
+            -- Neon glow behind the track (fully transparent while OFF)
+            local toggleGlow = new("Frame", btn, {
+                Size = UDim2.new(0, 62, 0, 37),
+                Position = UDim2.new(1, -66, 0.5, -18),
+                BackgroundColor3 = Theme.Primary,
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0,
+                Active = false
+            })
+            roundFull(toggleGlow)
+
             local sliderBg = new("Frame", btn, {
                 Size = UDim2.new(0, 50, 0, 25),
                 Position = UDim2.new(1, -60, 0.5, -12),
                 BorderSizePixel = 0
             })
             roundFull(sliderBg)
+            local toggleStroke = new("UIStroke", sliderBg, {
+                Color = mix(Theme.Primary, 0.35),
+                Thickness = 1.6,
+                Transparency = 1,
+                ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+            })
 
             local sliderKnob = new("Frame", sliderBg, {
                 Size = UDim2.new(0.5, 0, 1, 0),
@@ -2907,17 +3180,25 @@ function NemoZLibrary:CreateWindow(config)
             local function applyVisual(animate)
                 local goalColor = state and Theme.Primary or mix(Theme.Background, -0.4)
                 local goalPos = state and UDim2.new(0.5, 0, 0, 0) or UDim2.new(0, 0, 0, 0)
+                local glowGoal = state and 0.62 or 1
+                local strokeGoal = state and 0.1 or 1
                 if animate then
                     tween(sliderBg, 0.2, {BackgroundColor3 = goalColor})
                     tween(sliderKnob, 0.2, {Position = goalPos}, Enum.EasingStyle.Sine)
+                    tween(toggleGlow, 0.25, {BackgroundTransparency = glowGoal})
+                    tween(toggleStroke, 0.25, {Transparency = strokeGoal})
                 else
                     sliderBg.BackgroundColor3 = goalColor
                     sliderKnob.Position = goalPos
+                    toggleGlow.BackgroundTransparency = glowGoal
+                    toggleStroke.Transparency = strokeGoal
                 end
             end
 
             onTheme(function()
                 sliderBg.BackgroundColor3 = state and Theme.Primary or mix(Theme.Background, -0.4)
+                toggleGlow.BackgroundColor3 = Theme.Primary
+                toggleStroke.Color = mix(Theme.Primary, 0.35)
             end)
 
             if initialValue ~= nil then
@@ -3183,7 +3464,7 @@ function NemoZLibrary:CreateWindow(config)
         function TabData:CreateSlider(sliderName, min, max, callback, forceHome)
             local homeFlag = resolveHome(forceHome)
             local elementId = makeElementId("Slider", sliderName)
-            local currentValue = max
+            local currentValue = min
             local holder = createHolder(60, 8)
             local container = createSurface(holder, "Frame")
 
@@ -3192,7 +3473,7 @@ function NemoZLibrary:CreateWindow(config)
             local valueBox = new("TextBox", container, {
                 Size = UDim2.new(0, 40, 0, 30),
                 Position = UDim2.new(0, 100, 0.5, -15),
-                Text = tostring(max),
+                Text = tostring(min),
                 TextColor3 = WHITE,
                 Font = Enum.Font.GothamBold,
                 BorderSizePixel = 0
@@ -3209,7 +3490,7 @@ function NemoZLibrary:CreateWindow(config)
             roundFull(sliderBg)
 
             local progress = new("Frame", sliderBg, {
-                Size = UDim2.new(1, 0, 1, 0),
+                Size = UDim2.new(0, 0, 1, 0),
                 BorderSizePixel = 0
             })
             bindPrimary(progress, "BackgroundColor3", 0.2)
@@ -3218,7 +3499,7 @@ function NemoZLibrary:CreateWindow(config)
             local knob = new("ImageLabel", sliderBg, {
                 AnchorPoint = Vector2.new(0.5, 0.5),
                 Size = UDim2.new(0, 22, 0, 22),
-                Position = UDim2.new(1, 0, 0.5, 0),
+                Position = UDim2.new(0, 0, 0.5, 0),
                 BackgroundTransparency = 1,
                 Image = "rbxassetid://5639840603",
                 ZIndex = 5
@@ -3482,11 +3763,50 @@ function NemoZLibrary:CreateWindow(config)
                 TextColor3 = WHITE,
                 Font = Enum.Font.Gotham,
                 TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                ClipsDescendants = true,
                 BorderSizePixel = 0,
                 ClearTextOnFocus = false
             })
             bindBg(inputBox, "BackgroundColor3", -0.4)
             round(inputBox, 8)
+
+            -- Opens the large centered editor (wrapping + vertical scroll) for this text box
+            local expandButton = new("TextButton", container, {
+                Position = UDim2.new(1, -196, 0.5, -12),
+                Size = UDim2.fromOffset(24, 24),
+                BackgroundTransparency = 1,
+                Text = "",
+                AutoButtonColor = false
+            })
+            local expandFrame = new("Frame", expandButton, {
+                Position = UDim2.fromOffset(6, 7),
+                Size = UDim2.fromOffset(12, 12),
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0
+            })
+            round(expandFrame, 3)
+            new("UIStroke", expandFrame, {
+                Color = WHITE,
+                Thickness = 1.6,
+                ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+            })
+            new("Frame", expandButton, {
+                Position = UDim2.fromOffset(13, 5),
+                Size = UDim2.fromOffset(5, 5),
+                BackgroundColor3 = WHITE,
+                BorderSizePixel = 0
+            })
+            expandButton.MouseButton1Click:Connect(function()
+                openLargeTextEditor(boxName, inputBox.Text, function(text)
+                    inputBox.Text = text
+                    if callback then
+                        pcall(function() callback(text, false) end)
+                    end
+                    recordElementState(elementId, text, homeFlag)
+                    refreshFloatingButtonsForElement(elementId)
+                end)
+            end)
 
             inputBox.Focused:Connect(function()
                 tween(stroke, 0.2, {Color = mix(Theme.Primary, 0.3)})
