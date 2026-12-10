@@ -1049,6 +1049,57 @@ function NemoZLibrary:CreateWindow(config)
         })
     end
 
+    -- Largest download accepted for a still image (protects weak devices)
+    local IMAGE_MAX_BYTES = 12000000
+
+    -- Identifies image data by its signature. Returns kind, payload (payload only differs for .ico,
+    -- where an embedded PNG is extracted). webp / avif are written with their own extension; whether
+    -- the engine can draw them is not guaranteed.
+    local function sniffImageData(body)
+        local head = body:sub(1, 12)
+        if head:sub(1, 6) == "GIF87a" or head:sub(1, 6) == "GIF89a" then
+            return "gif"
+        end
+        if head:sub(1, 8) == "\137PNG\r\n\26\n" then
+            return "png"
+        end
+        if head:sub(1, 3) == "\255\216\255" then
+            return "jpg" -- also covers .jfif / .pjpeg / .pjp
+        end
+        if head:sub(1, 4) == "RIFF" and head:sub(9, 12) == "WEBP" then
+            return "webp"
+        end
+        if head:sub(5, 8) == "ftyp" then
+            local brand = head:sub(9, 12)
+            if brand == "avif" or brand == "avis" or brand == "mif1" then
+                return "avif"
+            end
+        end
+        if head:sub(1, 2) == "BM" then
+            return "bmp"
+        end
+        if head:sub(1, 4) == "\0\0\1\0" then
+            -- ICO: use the largest entry that stores a PNG
+            local count = (body:byte(5) or 0) + (body:byte(6) or 0) * 256
+            local bestData, bestSize = nil, -1
+            for i = 0, math.min(count, 32) - 1 do
+                local base = 7 + i * 16
+                local size = (body:byte(base + 8) or 0) + (body:byte(base + 9) or 0) * 256
+                    + (body:byte(base + 10) or 0) * 65536
+                local offset = (body:byte(base + 12) or 0) + (body:byte(base + 13) or 0) * 256
+                    + (body:byte(base + 14) or 0) * 65536
+                local data = body:sub(offset + 1, offset + size)
+                if size > bestSize and data:sub(1, 8) == "\137PNG\r\n\26\n" then
+                    bestData, bestSize = data, size
+                end
+            end
+            if bestData then
+                return "png", bestData
+            end
+        end
+        return nil
+    end
+
     -- onFail (optional) runs once when a valid http(s) source could not be fetched/decoded.
     local function resolveImageConnection(rawInput, onResolved, onFail)
         if rawInput == nil then
@@ -1093,16 +1144,22 @@ function NemoZLibrary:CreateWindow(config)
             local function process()
                 if isSessionStale() then return end
 
+                -- Candidates: the link as typed, then the same link without #fragment and without ?query
+                -- (CDN / resize / quality / version parameters sometimes make the first request fail)
                 local candidates = {str}
-                local stripped = str:match("^(.-)%?")
-                if stripped and stripped ~= "" and stripped ~= str then
-                    table.insert(candidates, stripped)
+                local function addCandidate(url)
+                    if url and url ~= "" then
+                        for _, existing in ipairs(candidates) do
+                            if existing == url then return end
+                        end
+                        table.insert(candidates, url)
+                    end
                 end
+                local noFragment = str:match("^([^#]*)")
+                addCandidate(noFragment)
+                addCandidate(str:match("^([^%?#]*)"))
 
-                local bytes = nil
-                local chosenUrl = str
-
-                for _, candidateUrl in ipairs(candidates) do
+                local function fetch(candidateUrl)
                     local ok, body = pcall(function()
                         if game.HttpGet then
                             return game:HttpGet(candidateUrl)
@@ -1117,27 +1174,33 @@ function NemoZLibrary:CreateWindow(config)
                         end
                         return nil
                     end)
+                    if ok and type(body) == "string" and #body > 0 and #body <= IMAGE_MAX_BYTES then
+                        return body
+                    end
+                    return nil
+                end
 
-                    if ok and type(body) == "string" and #body > 0 then
-                        bytes = body
-                        chosenUrl = candidateUrl
-                        break
+                -- The real data signature decides the type, never the URL tail (.bin, .jfif, no extension...)
+                local bytes, kind, chosenUrl, payload = nil, nil, str, nil
+                for _, candidateUrl in ipairs(candidates) do
+                    if isSessionStale() then return end
+                    local body = fetch(candidateUrl)
+                    if body then
+                        local sniffedKind, sniffedPayload = sniffImageData(body)
+                        if sniffedKind then
+                            bytes, kind, chosenUrl, payload = body, sniffedKind, candidateUrl, sniffedPayload
+                            break
+                        end
                     end
                 end
 
                 if isSessionStale() then return end
-                if not bytes then
-                    fail()
-                    return
-                end
-                if not (writefile and getcustomasset) then
+                if not bytes or not (writefile and getcustomasset) then
                     fail()
                     return
                 end
 
-                -- GIF: detected by signature (GIF87a / GIF89a)
-                local head = bytes:sub(1, 6)
-                if head == "GIF87a" or head == "GIF89a" then
+                if kind == "gif" then
                     local meta = buildGifMeta(bytes, chosenUrl)
                     if isSessionStale() then return end
                     if meta then
@@ -1149,20 +1212,12 @@ function NemoZLibrary:CreateWindow(config)
                     return
                 end
 
-                -- Only real PNG / JPEG data is accepted (HTML error pages etc. count as a failure)
-                local isPng = bytes:sub(1, 8) == "\137PNG\r\n\26\n"
-                local isJpg = bytes:sub(1, 3) == "\255\216\255"
-                if not (isPng or isJpg) then
-                    fail()
-                    return
-                end
-
                 local hash = 0
                 for idx = 1, #chosenUrl do
                     hash = (hash * 31 + string.byte(chosenUrl, idx)) % 2147483647
                 end
-                local fileName = string.format("NemoZ_Img_%08x.%s", hash, isPng and "png" or "jpg")
-                local okWrite = pcall(writefile, fileName, bytes)
+                local fileName = string.format("NemoZ_Img_%08x.%s", hash, kind)
+                local okWrite = pcall(writefile, fileName, payload or bytes)
                 local okAsset, assetUri = false, nil
                 if okWrite then
                     okAsset, assetUri = pcall(getcustomasset, fileName)
@@ -3824,11 +3879,17 @@ function NemoZLibrary:CreateWindow(config)
             end
         end
 
-        local mediaContainer = HomeApi:CreateTextBox("Image ID/HTTP(.jpg/.jpeg/.png/.gif)", "ID or http", function(text)
+        local mediaContainer = HomeApi:CreateTextBox('Image ID/HTTP & web(Equivalent "."links)', "ID or http", function(text)
             HomeMediaSource = tostring(text or ""):match("^%s*(.-)%s*$")
             scheduleSave()
             applyHomeMediaSource(HomeMediaSource)
         end, true)
+        -- The label is long: let it wrap on two small lines instead of running under the input
+        local mediaTitle = mediaContainer:FindFirstChildOfClass("TextLabel")
+        if mediaTitle then
+            mediaTitle.TextWrapped = true
+            mediaTitle.TextSize = 11
+        end
         homeMediaBox = mediaContainer:FindFirstChildOfClass("TextBox")
         if homeMediaBox then
             homeMediaBox.Text = HomeMediaSource
@@ -3876,7 +3937,8 @@ function NemoZLibrary:CreateWindow(config)
             "/e between or /e center: Move the main menu, mini bar, and floating buttons back to a safe center position.\n" ..
             "Hold 5s on a non-Home button or toggle: Create a compact floating button.\n" ..
             "Hold 5s on a floating button: Remove that floating button.\n" ..
-            "Save history: Save and restore non-Home control states and floating buttons on reload without affecting Home controls or PickerCore.",
+            "Save history: Save and restore non-Home control states and floating buttons on reload without affecting Home controls or PickerCore.\n" ..
+            "Acceptable HTTP links: .jpg; .jpeg; .webp; .bin; .png; .gif; .avif; .jfif; .pjpeg; .pjp; .bmp; .ico;... (but it's not 100% certain that all tails will show up in the picture.)",
             true
         )
     end
