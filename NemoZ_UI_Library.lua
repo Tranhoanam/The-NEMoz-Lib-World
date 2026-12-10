@@ -1367,13 +1367,21 @@ function NemoZLibrary:CreateWindow(config)
             TextColor3 = WHITE,
             Font = Enum.Font.Gotham,
             TextSize = 14,
-            MultiLine = true,
+            -- MultiLine off: the mobile keyboard shows a confirm key (Done/Go) instead of a newline key.
+            -- Long text still wraps at the frame width and scrolls vertically.
+            MultiLine = false,
             TextWrapped = true,
             ClearTextOnFocus = false,
             TextXAlignment = Enum.TextXAlignment.Left,
             TextYAlignment = Enum.TextYAlignment.Top,
             ZIndex = 4
         })
+        -- Confirm key / Enter: save and close
+        box.FocusLost:Connect(function(enterPressed)
+            if enterPressed then
+                close()
+            end
+        end)
         new("UIPadding", box, {PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6)})
 
         task.defer(function()
@@ -3502,7 +3510,7 @@ function NemoZLibrary:CreateWindow(config)
                 Size = UDim2.new(0, 22, 0, 22),
                 Position = UDim2.new(0, 0, 0.5, 0),
                 BackgroundTransparency = 1,
-                Image = "rbxassetid://5639840603",
+                Image = "rbxassetid://138880939782808",
                 ZIndex = 5
             })
 
