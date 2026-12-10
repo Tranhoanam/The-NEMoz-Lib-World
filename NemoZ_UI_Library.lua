@@ -1251,7 +1251,7 @@ function NemoZLibrary:CreateWindow(config)
         end
     end
 
-    local function openLargeTextEditor(titleText, initialText, onCommit)
+    local function openLargeTextEditor(titleText, initialText, onCommit, placeholderText)
         closeLargeTextEditor()
 
         local gui = new("ScreenGui", TargetParent, {
@@ -1361,7 +1361,8 @@ function NemoZLibrary:CreateWindow(config)
             AutomaticSize = Enum.AutomaticSize.Y,
             BackgroundTransparency = 1,
             Text = tostring(initialText or ""),
-            PlaceholderText = "Type...",
+            -- Same hint text as the original CreateTextBox input
+            PlaceholderText = tostring(placeholderText or ""),
             PlaceholderColor3 = MUTED,
             TextColor3 = WHITE,
             Font = Enum.Font.Gotham,
@@ -3779,23 +3780,12 @@ function NemoZLibrary:CreateWindow(config)
                 Text = "",
                 AutoButtonColor = false
             })
-            local expandFrame = new("Frame", expandButton, {
-                Position = UDim2.fromOffset(6, 7),
-                Size = UDim2.fromOffset(12, 12),
+            new("ImageLabel", expandButton, {
+                Position = UDim2.fromOffset(2, 2),
+                Size = UDim2.fromOffset(20, 20),
                 BackgroundTransparency = 1,
-                BorderSizePixel = 0
-            })
-            round(expandFrame, 3)
-            new("UIStroke", expandFrame, {
-                Color = WHITE,
-                Thickness = 1.6,
-                ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-            })
-            new("Frame", expandButton, {
-                Position = UDim2.fromOffset(13, 5),
-                Size = UDim2.fromOffset(5, 5),
-                BackgroundColor3 = WHITE,
-                BorderSizePixel = 0
+                Image = "rbxassetid://132714802388063",
+                ScaleType = Enum.ScaleType.Fit
             })
             expandButton.MouseButton1Click:Connect(function()
                 openLargeTextEditor(boxName, inputBox.Text, function(text)
@@ -3805,7 +3795,7 @@ function NemoZLibrary:CreateWindow(config)
                     end
                     recordElementState(elementId, text, homeFlag)
                     refreshFloatingButtonsForElement(elementId)
-                end)
+                end, inputBox.PlaceholderText)
             end)
 
             inputBox.Focused:Connect(function()
