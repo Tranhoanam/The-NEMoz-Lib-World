@@ -1383,45 +1383,6 @@ function NemoZLibrary:CreateWindow(config)
             end
         end)
 
-        -- Keep the caret visible: scroll the frame so the line being edited is never hidden
-        local function scrollToCaret()
-            if not (box.Parent and scroll.Parent) then return end
-            local cursor = box.CursorPosition
-            if cursor == nil or cursor < 1 then return end
-            local availableWidth = math.max(box.AbsoluteSize.X - 4, 20)
-            local okSize, bounds = pcall(function()
-                return TextService:GetTextSize(
-                    box.Text:sub(1, cursor - 1) .. "|",
-                    box.TextSize,
-                    box.Font,
-                    Vector2.new(availableWidth, 100000)
-                )
-            end)
-            if not okSize then return end
-            local lineHeight = box.TextSize + 2
-            local caretBottom = bounds.Y + 6 -- 6 = top padding
-            local caretTop = math.max(0, caretBottom - lineHeight)
-            local viewHeight = scroll.AbsoluteSize.Y
-            local maxScroll = math.max(0, scroll.AbsoluteCanvasSize.Y - viewHeight)
-            local current = scroll.CanvasPosition.Y
-            local target = current
-            if caretBottom + 6 > current + viewHeight then
-                target = caretBottom + 6 - viewHeight
-            elseif caretTop < current then
-                target = caretTop
-            end
-            target = math.clamp(target, 0, maxScroll)
-            if target ~= current then
-                scroll.CanvasPosition = Vector2.new(0, target)
-            end
-        end
-        box:GetPropertyChangedSignal("CursorPosition"):Connect(function()
-            task.defer(scrollToCaret)
-        end)
-        box:GetPropertyChangedSignal("Text"):Connect(function()
-            task.defer(scrollToCaret)
-        end)
-
         -- Keep the caret visible: scroll the frame toward the line being edited
         local function scrollToCursor()
             if not (box.Parent and scroll.Parent) or box.CursorPosition < 1 then return end
@@ -3584,7 +3545,7 @@ function NemoZLibrary:CreateWindow(config)
                 Size = UDim2.new(0, 22, 0, 22),
                 Position = UDim2.new(0, 0, 0.5, 0),
                 BackgroundTransparency = 1,
-                Image = "rbxassetid://5639840603",
+                Image = "rbxassetid://138880939782808",
                 ZIndex = 5
             })
 
