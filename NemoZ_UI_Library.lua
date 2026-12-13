@@ -688,6 +688,25 @@ function NemoZLibrary:CreateWindow(config)
     local function isSessionStale()
         return env.NemoZ_ActiveSessionId ~= SessionId
     end
+    -- Temp media written by writefile (images / GIF frames) is removed from earlier sessions
+    local function cleanupTempMediaFiles()
+        if type(listfiles) ~= "function" or type(delfile) ~= "function" then return end
+        pcall(function()
+            local okList, files = pcall(listfiles, "")
+            if not okList or type(files) ~= "table" then
+                okList, files = pcall(listfiles, ".")
+            end
+            if not okList or type(files) ~= "table" then return end
+            for _, path in ipairs(files) do
+                local fileName = tostring(path):match("([^/\\]+)$")
+                if fileName and (fileName:match("^NemoZ_Img_") or fileName:match("^NemoZ_Gif_")) then
+                    pcall(delfile, path)
+                end
+            end
+        end)
+    end
+    cleanupTempMediaFiles()
+
     env.NemoZ_Cleanup = function()
         for _, connection in ipairs(TrackedConnections) do
             pcall(function() connection:Disconnect() end)
@@ -1471,6 +1490,7 @@ function NemoZLibrary:CreateWindow(config)
         local hitTarget = nil
         local floatConns = {}
         local applyFloatSource = nil
+        local applyFloatResolved = nil
         local floatLoading = false
         local floatLoadingLabel = nil
         local lastAppliedW, lastAppliedH = nil, nil
@@ -1611,6 +1631,17 @@ function NemoZLibrary:CreateWindow(config)
                         fitFloatingImageAspect()
                     end
                 end)
+            end
+            -- Receives an already resolved asset + GIF meta (used to keep Home floats in sync)
+            applyFloatResolved = function(asset, gifMeta)
+                if not (floatImage and floatImage.Parent and floatRoot and floatRoot.Parent) then return end
+                floatRequestId += 1 -- supersedes any pending raw-source resolution
+                stopGif(floatImage)
+                floatLoading = false
+                floatLoadingLabel.Visible = false
+                floatImage.Image = asset or ""
+                playGif(floatImage, gifMeta)
+                fitFloatingImageAspect()
             end
             applyFloatSource(spec.Image, spec.GifMeta)
         else
@@ -1820,8 +1851,10 @@ function NemoZLibrary:CreateWindow(config)
                 Position = UDim2.new(0, 3, 0, 3)
             }):Play()
             TweenService:Create(ringStroke, info, {Transparency = 1}):Play()
-            stroke.Thickness = 2.6
-            tween(stroke, 0.3, {Thickness = floatHover and 1.8 or 1.3})
+            if stroke then
+                stroke.Thickness = 2.6
+                tween(stroke, 0.3, {Thickness = floatHover and 1.8 or 1.3})
+            end
             task.delay(0.32, function()
                 if ring.Parent then
                     ring:Destroy()
@@ -1834,7 +1867,8 @@ function NemoZLibrary:CreateWindow(config)
                 ElementId = elementId,
                 ElementType = elementType,
                 Label = labelText,
-                Image = spec.Image,
+                -- Save the raw source, not the temp file path (those files are deleted on the next start)
+                Image = spec.Source or spec.Image,
                 X = floatRoot.Position.X.Offset,
                 Y = floatRoot.Position.Y.Offset
             }
@@ -1992,7 +2026,8 @@ function NemoZLibrary:CreateWindow(config)
             Button = floatRoot,
             Refresh = refreshAppearance,
             Snapshot = snapshot,
-            SetImage = applyFloatSource
+            SetImage = applyFloatSource,
+            SetResolved = applyFloatResolved
         }
 
         if elementId then
@@ -2102,6 +2137,7 @@ function NemoZLibrary:CreateWindow(config)
             ElementType = entry.Type,
             Label = entry.Label,
             Image = entry.Image,
+            Source = entry.Source,
             NoSave = entry.NoSave,
             GifMeta = entry.GifMeta,
             OnTrigger = entry.OnTrigger,
@@ -2843,16 +2879,6 @@ function NemoZLibrary:CreateWindow(config)
             mainStartPos = MainWindow.Position
         end
     end)
-    trackConnection(UserInputService.InputChanged:Connect(function(input)
-        if isSessionStale() then return end
-        if mainDragging and isMove(input) then
-            local delta = input.Position - mainDragStart
-            MainWindow.Position = UDim2.new(
-                mainStartPos.X.Scale, mainStartPos.X.Offset + delta.X,
-                mainStartPos.Y.Scale, mainStartPos.Y.Offset + delta.Y
-            )
-        end
-    end))
     Header.InputEnded:Connect(function(input)
         if isPointer(input) then
             mainDragging = false
@@ -3632,6 +3658,7 @@ function NemoZLibrary:CreateWindow(config)
             local currentMeta = nil
             local requestId = 0
             local entry = nil
+            local resolvedHook = nil
 
             local function applyImageSource(nextSource)
                 currentSource = nextSource
@@ -3651,6 +3678,7 @@ function NemoZLibrary:CreateWindow(config)
                 end
                 if entry then
                     entry.Image = currentSource
+                    entry.Source = currentSource
                     entry.GifMeta = nil
                 end
                 if nextSource == nil or tostring(nextSource) == "" then
@@ -3673,6 +3701,9 @@ function NemoZLibrary:CreateWindow(config)
                     if imageLabel and imageLabel.Parent then
                         imageLabel.Image = resolvedAsset or ""
                         playGif(imageLabel, meta)
+                    end
+                    if resolvedHook and resolvedAsset and resolvedAsset ~= "" then
+                        pcall(resolvedHook, resolvedAsset, meta)
                     end
                     refreshFloatingButtonsForElement(elementId)
                 end, function()
@@ -3698,10 +3729,12 @@ function NemoZLibrary:CreateWindow(config)
                     Type = "Image",
                     Label = imageName or "Image",
                     Image = currentSource,
+                    Source = currentSource,
                     OnTrigger = function() end
                 }
                 attachFiveSecondHoldToCreateFloat(container, imageName or "Image", homeFlag, function()
                     entry.Image = resolvedSource or currentSource
+                    entry.Source = currentSource
                     entry.GifMeta = currentMeta
                     createFloatingFromEntry(elementId, entry)
                 end)
@@ -3717,6 +3750,9 @@ function NemoZLibrary:CreateWindow(config)
                 end,
                 GetMeta = function()
                     return currentMeta
+                end,
+                SetOnResolved = function(_, fn)
+                    resolvedHook = fn
                 end,
                 SetImage = function(_, nextSource, nextCaption)
                     if nextCaption ~= nil and captionLabel then
@@ -3867,7 +3903,18 @@ function NemoZLibrary:CreateWindow(config)
         
         function TabData:CreateParagraph(paragraphTitle, content, forceHome)
             content = tostring(content or "")
-            local textBounds = TextService:GetTextSize(content, 13, Enum.Font.Gotham, Vector2.new(300, 10000))
+            -- Registered like every other control so the Search bar can match its title and text
+            makeElementId("Paragraph", paragraphTitle)
+            pendingSearchName = tostring(paragraphTitle) .. " " .. content
+
+            local okBounds, textBounds = pcall(function()
+                return TextService:GetTextSize(content, 13, Enum.Font.Gotham, Vector2.new(300, 10000))
+            end)
+            if not okBounds or typeof(textBounds) ~= "Vector2" then
+                -- Fallback estimate when TextService fails on some devices
+                local explicitBreaks = select(2, content:gsub("\n", ""))
+                textBounds = Vector2.new(300, (math.max(1, math.ceil(#content / 40)) + explicitBreaks) * 16)
+            end
             local height = 36 + textBounds.Y + 14
 
             local holder = createHolder(height, 8)
@@ -4029,6 +4076,12 @@ function NemoZLibrary:CreateWindow(config)
             end
 
             keyButton.MouseButton1Click:Connect(function()
+                -- Pressing the same button again cancels the key wait
+                if listeningBind == bind then
+                    listeningBind = nil
+                    bind.Refresh()
+                    return
+                end
                 if listeningBind and listeningBind ~= bind then
                     listeningBind.Refresh()
                 end
@@ -4214,6 +4267,17 @@ function NemoZLibrary:CreateWindow(config)
         end
 
         homeMedia = HomeApi:CreateImage("Home Media", "", nil, true)
+        -- When the Home image finishes loading, push the resolved image + GIF frames to the live floating copy
+        homeMedia:SetOnResolved(function(asset, meta)
+            local list = FloatingButtonRegistry[HOME_MEDIA_FLOAT_ID]
+            if list then
+                for _, item in ipairs(list) do
+                    if item.SetResolved and item.Button and item.Button.Parent then
+                        pcall(item.SetResolved, asset, meta)
+                    end
+                end
+            end
+        end)
         applyHomeMediaSource(HomeMediaSource)
 
         -- Hold 5s on the image to create a floating copy (hold 5s on the copy removes it)
@@ -4237,6 +4301,45 @@ function NemoZLibrary:CreateWindow(config)
             applyHomeMediaSource(HomeMediaSource)
         end)
 
+        -- 3D overlay button: the on/off state is kept only in code (never drawn on the button).
+        -- Every press flips the state and runs the overlay script (the script handles its own toggling).
+        makeSection(HomePage, "3D Overlay")
+
+        local OVERLAY_URL = "https://raw.githubusercontent.com/Tranhoanam/Test-2/refs/heads/main/3D_Character_Viewport_Overlay.lua"
+        local overlayState = false
+
+        local function runOverlayScript()
+            local okGet, source = pcall(function()
+                return game:HttpGet(OVERLAY_URL)
+            end)
+            if not okGet or type(source) ~= "string" or source == "" then
+                return false
+            end
+            if type(loadstring) ~= "function" then
+                return false
+            end
+            local chunk = loadstring(source)
+            if type(chunk) ~= "function" then
+                return false
+            end
+            return (pcall(chunk))
+        end
+
+        -- Reload while the previous state was true: press once automatically and fall back to false.
+        -- The shared flag is reset first, so this happens exactly once per load.
+        if env.NemoZ_Overlay3DState == true then
+            env.NemoZ_Overlay3DState = false
+            overlayState = false
+            task.spawn(runOverlayScript)
+        end
+
+        HomeApi:CreateButton("3D Character Viewport Overlay", function()
+            overlayState = not overlayState
+            env.NemoZ_Overlay3DState = overlayState
+            -- Network + loadstring run off the UI thread and inside pcall, so a failure never breaks the UI
+            task.spawn(runOverlayScript)
+        end, true)
+
         makeSection(HomePage, "History")
         HomeApi:CreateToggle("Save history", function(enabled)
             SaveHistoryEnabled = not not enabled
@@ -4256,6 +4359,10 @@ function NemoZLibrary:CreateWindow(config)
             "Hold 5s on a non-Home button or toggle: Create a compact floating button.\n" ..
             "Hold 5s on a floating button: Remove that floating button.\n" ..
             "Save history: Save and restore non-Home control states and floating buttons on reload without affecting Home controls or PickerCore.\n" ..
+            "/e player <username> — Switches the 3D overlay to that player's avatar.\n" ..
+            "/e player <username> r6 / r15 — Switches to that player's avatar in R6 or R15 rig.\n" ..
+            "/e player me / self / reset — Resets the 3D overlay back to your own avatar.\n" ..
+            "/e r6 / r15 — Switches the 3D overlay rig between R6 and R15.\n" ..
             "Acceptable HTTP links: .jpg; .jpeg; .webp; .bin; .png; .gif; .avif; .jfif; .pjpeg; .pjp; .bmp; .ico;... (but it's not 100% certain that all tails will show up in the picture.)",
             true
         )
@@ -4507,7 +4614,8 @@ function NemoZLibrary:CreateWindow(config)
     MiniDragButton.InputBegan:Connect(beginMiniDrag)
     trackConnection(UserInputService.InputChanged:Connect(function(input)
         if isSessionStale() then return end
-        if mainDragging and isMove(input) then
+        -- Single place that moves the main window (also needs a recorded start position)
+        if mainDragging and mainStartPos and mainDragStart and isMove(input) then
             local delta = input.Position - mainDragStart
             MainWindow.Position = UDim2.new(
                 mainStartPos.X.Scale, mainStartPos.X.Offset + delta.X,
@@ -4862,6 +4970,7 @@ function NemoZLibrary:CreateWindow(config)
     function Window:Destroy()
         if env.NemoZ_Cleanup then pcall(env.NemoZ_Cleanup) end
         if env.NemoZ_RunAllCleanups then pcall(env.NemoZ_RunAllCleanups) end
+        cleanupTempMediaFiles()
     end
 
     function Window:Toggle()
