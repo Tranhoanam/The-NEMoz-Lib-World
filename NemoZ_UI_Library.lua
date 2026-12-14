@@ -94,8 +94,21 @@ local function toRGB(color)
     }
 end
 
-local function fromRGBTable(data)
-    return Color3.fromRGB(data[1], data[2], data[3])
+-- Never throws: every channel is coerced to a number and clamped to 0..255, otherwise the fallback is used
+local function fromRGBTable(data, fallback)
+    fallback = fallback or DEFAULT_PRIMARY
+    if type(data) ~= "table" then
+        return fallback
+    end
+    local channels = {}
+    for i = 1, 3 do
+        local value = tonumber(data[i])
+        if type(value) ~= "number" or value ~= value then
+            return fallback
+        end
+        channels[i] = math.clamp(math.floor(value), 0, 255)
+    end
+    return Color3.fromRGB(channels[1], channels[2], channels[3])
 end
 
 local function toHex(color)
@@ -812,10 +825,10 @@ function NemoZLibrary:CreateWindow(config)
         end)
         if ok and type(data) == "table" then
             if type(data.Primary) == "table" and #data.Primary == 3 then
-                Theme.Primary = fromRGBTable(data.Primary)
+                Theme.Primary = fromRGBTable(data.Primary, Theme.Primary)
             end
             if type(data.Background) == "table" and #data.Background == 3 then
-                Theme.Background = fromRGBTable(data.Background)
+                Theme.Background = fromRGBTable(data.Background, Theme.Background)
             end
             -- Home media source is stored on its own key, independent of Save history
             if type(data.HomeMediaSource) == "string" then
@@ -979,7 +992,34 @@ function NemoZLibrary:CreateWindow(config)
     end
     
     -- ===== GIF playback helpers =====
+    -- Small LRU: at most GIF_CACHE_LIMIT decoded GIFs are remembered, the least recently used goes first
+    local GIF_CACHE_LIMIT = 8
     local GifCache = {}
+    local GifCacheOrder = {}
+    local function gifCacheTouch(url)
+        for index, existing in ipairs(GifCacheOrder) do
+            if existing == url then
+                table.remove(GifCacheOrder, index)
+                break
+            end
+        end
+        table.insert(GifCacheOrder, url)
+    end
+    local function gifCacheGet(url)
+        local meta = GifCache[url]
+        if meta then
+            gifCacheTouch(url)
+        end
+        return meta
+    end
+    local function gifCachePut(url, meta)
+        GifCache[url] = meta
+        gifCacheTouch(url)
+        while #GifCacheOrder > GIF_CACHE_LIMIT do
+            local oldest = table.remove(GifCacheOrder, 1)
+            GifCache[oldest] = nil
+        end
+    end
     local GifTokens = setmetatable({}, {__mode = "k"})
 
     local function isGuiShown(obj)
@@ -1147,7 +1187,7 @@ function NemoZLibrary:CreateWindow(config)
         end
 
         if isHttpSource(str) then
-            local cachedGif = GifCache[str]
+            local cachedGif = gifCacheGet(str)
             if cachedGif then
                 onResolved(cachedGif.frames[1], cachedGif)
                 return
@@ -1223,7 +1263,7 @@ function NemoZLibrary:CreateWindow(config)
                     local meta = buildGifMeta(bytes, chosenUrl)
                     if isSessionStale() then return end
                     if meta then
-                        GifCache[str] = meta
+                        gifCachePut(str, meta)
                         onResolved(meta.frames[1], meta)
                     else
                         fail()
@@ -1408,6 +1448,89 @@ function NemoZLibrary:CreateWindow(config)
                 pcall(function() box:CaptureFocus() end)
             end
         end)
+    end
+
+    -- ===== Photo sources for dropdown rows =====
+    -- Accepts: asset IDs / rbx* paths / http(s) links (handled later by resolveImageConnection),
+    -- "avatar:<UserId|Name>", "userid:<id>", "player:<Name>", or a Player instance.
+    local function avatarThumbnailUrl(userId)
+        return string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", userId)
+    end
+
+    local function findUserIdInServer(name)
+        local lowered = string.lower(name)
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if string.lower(plr.Name) == lowered or string.lower(plr.DisplayName) == lowered then
+                return plr.UserId
+            end
+        end
+        return nil
+    end
+
+    -- done(source | nil); may be called later when a name lookup needs the network. Never throws.
+    local function resolvePhotoSource(photo, done)
+        local ok = pcall(function()
+            if photo == nil then
+                done(nil)
+                return
+            end
+            if typeof(photo) == "Instance" then
+                if photo:IsA("Player") then
+                    done(avatarThumbnailUrl(photo.UserId))
+                else
+                    done(nil)
+                end
+                return
+            end
+            if type(photo) == "number" then
+                done(tostring(photo))
+                return
+            end
+            if type(photo) ~= "string" then
+                done(nil)
+                return
+            end
+
+            local str = photo:match("^%s*(.-)%s*$")
+            if str == "" then
+                done(nil)
+                return
+            end
+
+            local prefix, rest = str:match("^(%a+):(.+)$")
+            prefix = prefix and string.lower(prefix)
+            if prefix == "avatar" or prefix == "userid" or prefix == "player" then
+                rest = rest:match("^%s*(.-)%s*$")
+                local numericId = tonumber(rest)
+                if numericId then
+                    done(avatarThumbnailUrl(math.floor(numericId)))
+                    return
+                end
+                local inServer = findUserIdInServer(rest)
+                if inServer then
+                    done(avatarThumbnailUrl(inServer))
+                    return
+                end
+                -- Not in this server: ask Roblox safely, off the calling thread
+                task.spawn(function()
+                    local okLookup, userId = pcall(function()
+                        return Players:GetUserIdFromNameAsync(rest)
+                    end)
+                    if isSessionStale() then return end
+                    if okLookup and type(userId) == "number" then
+                        pcall(done, avatarThumbnailUrl(userId))
+                    else
+                        pcall(done, nil)
+                    end
+                end)
+                return
+            end
+
+            done(str)
+        end)
+        if not ok then
+            pcall(done, nil)
+        end
     end
 
     local function createCompactFloatingButton(spec)
@@ -1610,14 +1733,18 @@ function NemoZLibrary:CreateWindow(config)
                         fitFloatingImageAspect()
                         -- Fallback poll in case ContentImageSize has no change signal here
                         task.spawn(function()
-                            for _ = 1, 20 do
-                                if isSessionStale() or not (floatImage and floatImage.Parent) then return end
+                            -- Ends as soon as the image changes, the float is destroyed or the session ends
+                            for _ = 1, 10 do
+                                if isSessionStale() or myRequest ~= floatRequestId
+                                    or not (floatImage and floatImage:IsDescendantOf(game)) then
+                                    return
+                                end
                                 local w = inspectImageDimensions(floatImage)
                                 if w > 0 then
                                     fitFloatingImageAspect()
                                     return
                                 end
-                                task.wait(0.25)
+                                task.wait(0.5)
                             end
                         end)
                     end
@@ -1887,6 +2014,7 @@ function NemoZLibrary:CreateWindow(config)
         local dragStartPos, startBtnPos
         local deleteToken = 0
         local deleting = false
+        local destroyedByHold = false
 
         local function cancelDeleteCountdown()
             deleting = false
@@ -1943,6 +2071,7 @@ function NemoZLibrary:CreateWindow(config)
                                     end
                                 end
                             end
+                            destroyedByHold = true
                             floatRoot:Destroy()
                             break
                         end
@@ -1953,8 +2082,9 @@ function NemoZLibrary:CreateWindow(config)
         end
 
         floatConns[#floatConns + 1] = trackConnection(UserInputService.InputChanged:Connect(function(input)
-        if isSessionStale() then return end
-            if not (floatDragging and floatRoot.Parent and dragStartPos and isMove(input)) then return end
+            if isSessionStale() then return end
+            if destroyedByHold or not floatRoot.Parent then return end
+            if not (floatDragging and dragStartPos and isMove(input)) then return end
             local delta = input.Position - dragStartPos
             if delta.Magnitude > 8 then
                 movedPastThreshold = true
@@ -1968,6 +2098,7 @@ function NemoZLibrary:CreateWindow(config)
 
         floatConns[#floatConns + 1] = trackConnection(UserInputService.InputEnded:Connect(function(input)
             if isSessionStale() then return end
+            if destroyedByHold or not floatRoot.Parent then return end
             if not isPointer(input) then return end
             if floatDragging then
                 local shouldTriggerClick = not movedPastThreshold and deleting
@@ -2062,10 +2193,17 @@ function NemoZLibrary:CreateWindow(config)
         local holding = false
         local createdFromHold = false
         local holdToken = 0
+        local pressStartPos = nil
+        local moveConn = nil
 
         local function stopHold()
             holding = false
             holdToken += 1
+            pressStartPos = nil
+            if moveConn then
+                moveConn:Disconnect()
+                moveConn = nil
+            end
             holdBar.Visible = false
             holdBar.Size = UDim2.new(0, 0, 0, 4)
         end
@@ -2074,6 +2212,21 @@ function NemoZLibrary:CreateWindow(config)
             if not isPointer(input) then return end
             holding = true
             createdFromHold = false
+            -- Scrolling or a sliding finger cancels the hold (same 8px threshold as floating buttons)
+            pressStartPos = input.Position
+            if moveConn then
+                moveConn:Disconnect()
+            end
+            moveConn = trackConnection(UserInputService.InputChanged:Connect(function(moveInput)
+                if isSessionStale() then
+                    stopHold()
+                    return
+                end
+                if holding and pressStartPos and isMove(moveInput)
+                    and (moveInput.Position - pressStartPos).Magnitude > 8 then
+                    stopHold()
+                end
+            end))
             holdToken += 1
             local currentToken = holdToken
             local startClock = os.clock()
@@ -2107,8 +2260,11 @@ function NemoZLibrary:CreateWindow(config)
         end)
         sourceButton.MouseLeave:Connect(stopHold)
 
+        -- Reading the flag consumes it, so a stale value can never swallow a later click
         return function()
-            return createdFromHold
+            local wasCreated = createdFromHold
+            createdFromHold = false
+            return wasCreated
         end
     end
 
@@ -2872,18 +3028,18 @@ function NemoZLibrary:CreateWindow(config)
     bindBg(Header, "BackgroundColor3", -0.35)
     round(Header, 15)
 
-    Header.InputBegan:Connect(function(input)
+    trackConnection(Header.InputBegan:Connect(function(input)
         if isPointer(input) then
             mainDragging = true
             mainDragStart = input.Position
             mainStartPos = MainWindow.Position
         end
-    end)
-    Header.InputEnded:Connect(function(input)
+    end))
+    trackConnection(Header.InputEnded:Connect(function(input)
         if isPointer(input) then
             mainDragging = false
         end
-    end)
+    end))
 
     local Title = new("TextLabel", Header, {
         Text = Name,
@@ -3278,13 +3434,78 @@ function NemoZLibrary:CreateWindow(config)
             return btn
         end
 
-        local function buildDropdown(dropName, options, callback, single, forceHome)
+        -- ===== Dropdown helpers (photos + safe option handling) =====
+        local function photoKeyOf(photo)
+            if typeof(photo) == "Instance" then
+                if photo:IsA("Player") then
+                    return "player:" .. tostring(photo.UserId)
+                end
+                return "inst:" .. photo.Name
+            end
+            return tostring(photo)
+        end
+
+        -- Always returns a clean array of {Text = string, Photo = any}: bad entries are skipped,
+        -- numbers become strings, duplicates are dropped. Photo may come from the entry or photoConfig.
+        local function normalizeOptions(raw, photoCfg)
+            local list, seen = {}, {}
+            if type(raw) ~= "table" then
+                return list
+            end
+            local keys = {}
+            for key in pairs(raw) do
+                if type(key) == "number" then
+                    keys[#keys + 1] = key
+                end
+            end
+            table.sort(keys)
+            for _, key in ipairs(keys) do
+                local item = raw[key]
+                local text, photo = nil, nil
+                if type(item) == "string" then
+                    text = item
+                elseif type(item) == "number" then
+                    text = tostring(item)
+                elseif type(item) == "table" then
+                    local rawText = item.Text
+                    if rawText == nil then rawText = item.Name end
+                    if rawText == nil then rawText = item.Label end
+                    if rawText == nil then rawText = item[1] end
+                    if type(rawText) == "string" or type(rawText) == "number" then
+                        text = tostring(rawText)
+                    end
+                    photo = item.Photo
+                    if photo == nil then photo = item.Image end
+                    if photo == nil then photo = item.Icon end
+                end
+                if text and text ~= "" and not seen[text] then
+                    seen[text] = true
+                    if photo == nil and photoCfg ~= nil then
+                        if type(photoCfg) == "table" then
+                            photo = photoCfg[text]
+                        elseif type(photoCfg) == "function" then
+                            local okCfg, res = pcall(photoCfg, text)
+                            if okCfg then
+                                photo = res
+                            end
+                        end
+                    end
+                    list[#list + 1] = {Text = text, Photo = photo}
+                end
+            end
+            return list
+        end
+
+        local function buildDropdown(dropName, rawOptions, callback, single, forceHome, photoConfig)
             local homeFlag = resolveHome(forceHome)
             local elementId = makeElementId(single and "DropdownTarget" or "Dropdown", dropName)
             local selectedItems = {}
             local selectedItem = nil
-            local itemElements = {}
-            local listHeight = math.min(#options * 35, 140)
+            local options = {}
+            local rows = {}
+            local rowByText = {}
+            local pendingSaved = nil
+            local listHeight = 32
 
             local holder = createHolder(45, 8)
             local container = createSurface(holder, "Frame", {ClipsDescendants = true})
@@ -3332,14 +3553,26 @@ function NemoZLibrary:CreateWindow(config)
                 ScrollBarThickness = 4,
                 Active = true,
                 ScrollingDirection = Enum.ScrollingDirection.Y,
-                CanvasSize = UDim2.new(0, 0, 0, #options * 35)
+                CanvasSize = UDim2.new(0, 0, 0, 0)
+            })
+
+            local emptyLabel = new("TextLabel", listFrame, {
+                Size = UDim2.new(1, 0, 0, 32),
+                BackgroundTransparency = 1,
+                Text = "No items",
+                TextColor3 = Color3.fromRGB(150, 150, 150),
+                Font = Enum.Font.Gotham,
+                TextSize = 12,
+                Visible = false
             })
 
             local isExpanded = false
+            local function expandedHeight()
+                return 45 + listHeight + 6
+            end
             local function setExpanded(value)
                 isExpanded = value
-                local targetHeight = value and (45 + listHeight + 6) or 45
-                tween(holder, 0.25, {Size = UDim2.new(0.9, 0, 0, targetHeight)})
+                tween(holder, 0.25, {Size = UDim2.new(0.9, 0, 0, value and expandedHeight() or 45)})
                 tween(dropIcon, 0.25, {Rotation = value and 180 or 0})
             end
 
@@ -3348,17 +3581,18 @@ function NemoZLibrary:CreateWindow(config)
             end)
 
             local GREY = Color3.fromRGB(200, 200, 200)
+            local MUTED_GREY = Color3.fromRGB(150, 150, 150)
 
             local function refreshVisuals()
-                for _, el in ipairs(itemElements) do
+                for _, row in ipairs(rows) do
                     local selected
                     if single then
-                        selected = (el.Option == selectedItem)
+                        selected = (row.Option == selectedItem)
                     else
-                        selected = table.find(selectedItems, el.Option) ~= nil
+                        selected = table.find(selectedItems, row.Option) ~= nil
                     end
-                    el.Fill.Visible = selected
-                    el.TextLabel.TextColor3 = selected and WHITE or GREY
+                    row.Fill.Visible = selected
+                    row.TextLabel.TextColor3 = selected and WHITE or GREY
                 end
                 if single then
                     if selectedItem then
@@ -3366,21 +3600,18 @@ function NemoZLibrary:CreateWindow(config)
                         selectedText.TextColor3 = WHITE
                     else
                         selectedText.Text = "Select..."
-                        selectedText.TextColor3 = Color3.fromRGB(150, 150, 150)
+                        selectedText.TextColor3 = MUTED_GREY
                     end
                 elseif #selectedItems > 0 then
                     selectedText.Text = table.concat(selectedItems, ", ")
                     selectedText.TextColor3 = WHITE
                 else
                     selectedText.Text = "Select..."
-                    selectedText.TextColor3 = Color3.fromRGB(150, 150, 150)
+                    selectedText.TextColor3 = MUTED_GREY
                 end
             end
 
-            local function emitChange()
-                if callback then
-                    pcall(function() callback(single and selectedItem or selectedItems) end)
-                end
+            local function recordSelection()
                 if single then
                     recordElementState(elementId, selectedItem, homeFlag)
                 else
@@ -3388,10 +3619,58 @@ function NemoZLibrary:CreateWindow(config)
                 end
             end
 
-            for i, opt in ipairs(options) do
+            local function emitChange()
+                if isSessionStale() then return end
+                if callback then
+                    -- The callback still receives plain item names (Text), never the photo data
+                    pcall(function()
+                        callback(single and selectedItem or table.clone(selectedItems))
+                    end)
+                end
+                recordSelection()
+            end
+
+            -- ----- rows -----
+            local function loadRowPhoto(row, photo)
+                row.Token += 1
+                local token = row.Token
+                stopGif(row.Photo)
+                row.Photo.Image = ""
+                local function stillValid()
+                    return row.Alive and token == row.Token and not isSessionStale()
+                        and row.Photo ~= nil and row.Photo.Parent ~= nil
+                end
+                resolvePhotoSource(photo, function(src)
+                    if not stillValid() then return end
+                    if not src then return end
+                    resolveImageConnection(src, function(asset, meta)
+                        if not stillValid() then return end
+                        row.Photo.Image = asset or ""
+                        playGif(row.Photo, meta)
+                    end, function()
+                        if stillValid() then
+                            row.Photo.Image = ""
+                        end
+                    end)
+                end)
+            end
+
+            local function destroyRow(row)
+                row.Alive = false
+                row.Token += 1
+                if row.Photo then
+                    stopGif(row.Photo)
+                end
+                if row.Button then
+                    row.Button:Destroy()
+                end
+            end
+
+            local function createRow(entry)
+                local opt = entry.Text
+                local hasPhoto = entry.Photo ~= nil
                 local itemBtn = new("TextButton", listFrame, {
                     Size = UDim2.new(1, 0, 0, 32),
-                    Position = UDim2.new(0, 0, 0, (i - 1) * 35 + 1),
                     Text = "",
                     BorderSizePixel = 0,
                     AutoButtonColor = false
@@ -3425,24 +3704,46 @@ function NemoZLibrary:CreateWindow(config)
                     round(checkFill, 4)
                 end
 
+                -- Small photo on the left; the text shifts right only for items that have one
+                local photoLabel = nil
+                if hasPhoto then
+                    photoLabel = new("ImageLabel", itemBtn, {
+                        Size = UDim2.new(0, 22, 0, 22),
+                        Position = UDim2.new(0, 40, 0.5, -11),
+                        BackgroundTransparency = 0.6,
+                        BorderSizePixel = 0,
+                        Image = "",
+                        ScaleType = Enum.ScaleType.Crop
+                    })
+                    bindBg(photoLabel, "BackgroundColor3", -0.45)
+                    roundFull(photoLabel)
+                end
+
                 local itemText = new("TextLabel", itemBtn, {
-                    Size = UDim2.new(1, -50, 1, 0),
-                    Position = UDim2.new(0, 40, 0, 0),
+                    Size = UDim2.new(1, hasPhoto and -78 or -50, 1, 0),
+                    Position = UDim2.new(0, hasPhoto and 68 or 40, 0, 0),
                     Text = opt,
-                    TextColor3 = Color3.fromRGB(200, 200, 200),
+                    TextColor3 = GREY,
                     Font = Enum.Font.Gotham,
                     TextSize = 13,
                     TextXAlignment = Enum.TextXAlignment.Left,
+                    TextTruncate = Enum.TextTruncate.AtEnd,
                     BackgroundTransparency = 1
                 })
 
-                table.insert(itemElements, {
+                local row = {
                     Option = opt,
                     Fill = checkFill,
-                    TextLabel = itemText
-                })
+                    TextLabel = itemText,
+                    Button = itemBtn,
+                    Photo = photoLabel,
+                    PhotoKey = photoKeyOf(entry.Photo),
+                    Alive = true,
+                    Token = 0
+                }
 
                 itemBtn.MouseButton1Click:Connect(function()
+                    pendingSaved = nil
                     if single then
                         selectedItem = opt
                         refreshVisuals()
@@ -3458,7 +3759,99 @@ function NemoZLibrary:CreateWindow(config)
                     end
                     emitChange()
                 end)
+
+                if photoLabel then
+                    loadRowPhoto(row, entry.Photo)
+                end
+                return row
             end
+
+            -- Rebuilds the list from new options. Rows whose text and photo are unchanged are reused
+            -- (no re-download); removed rows cancel their photo requests and GIF players.
+            local function rebuildList(newRaw, newPhotoCfg)
+                local normalized = normalizeOptions(newRaw, newPhotoCfg)
+
+                local leftovers = rowByText
+                local newRows, newByText = {}, {}
+                for index, entry in ipairs(normalized) do
+                    local old = leftovers[entry.Text]
+                    local row
+                    if old and old.PhotoKey == photoKeyOf(entry.Photo) then
+                        row = old
+                        leftovers[entry.Text] = nil
+                    else
+                        row = createRow(entry)
+                    end
+                    row.Button.Position = UDim2.new(0, 0, 0, (index - 1) * 35 + 1)
+                    newRows[index] = row
+                    newByText[entry.Text] = row
+                end
+                for _, old in pairs(leftovers) do
+                    destroyRow(old)
+                end
+
+                options = normalized
+                rows = newRows
+                rowByText = newByText
+
+                local count = #options
+                listHeight = (count == 0) and 32 or math.min(count * 35, 140)
+                listFrame.Size = UDim2.new(1, -12, 0, listHeight)
+                listFrame.CanvasSize = UDim2.new(0, 0, 0, count * 35)
+                emptyLabel.Visible = (count == 0)
+                if isExpanded then
+                    tween(holder, 0.2, {Size = UDim2.new(0.9, 0, 0, expandedHeight())})
+                end
+            end
+
+            -- Drops selections whose item no longer exists (returns true if anything was removed)
+            local function pruneSelection()
+                local changed = false
+                if single then
+                    if selectedItem and not rowByText[selectedItem] then
+                        selectedItem = nil
+                        changed = true
+                    end
+                else
+                    for i = #selectedItems, 1, -1 do
+                        if not rowByText[selectedItems[i]] then
+                            table.remove(selectedItems, i)
+                            changed = true
+                        end
+                    end
+                end
+                return changed
+            end
+
+            -- Applies a remembered selection once its item shows up in the list
+            local function applyPendingSelection()
+                if pendingSaved == nil then return false end
+                local applied = false
+                if single then
+                    if type(pendingSaved) == "string" and rowByText[pendingSaved] then
+                        selectedItem = pendingSaved
+                        pendingSaved = nil
+                        applied = true
+                    end
+                elseif type(pendingSaved) == "table" then
+                    local stillMissing = {}
+                    for _, value in ipairs(pendingSaved) do
+                        if rowByText[value] then
+                            if not table.find(selectedItems, value) then
+                                table.insert(selectedItems, value)
+                            end
+                            applied = true
+                        else
+                            table.insert(stillMissing, value)
+                        end
+                    end
+                    pendingSaved = (#stillMissing > 0) and stillMissing or nil
+                end
+                return applied
+            end
+
+            rebuildList(rawOptions, photoConfig)
+            refreshVisuals()
 
             ElementSnapshots[elementId] = function()
                 if single then return selectedItem end
@@ -3466,34 +3859,150 @@ function NemoZLibrary:CreateWindow(config)
             end
             applySavedElementState(elementId, homeFlag, function(saved)
                 if single then
-                    if type(saved) == "string" and table.find(options, saved) then
-                        selectedItem = saved
+                    if type(saved) == "string" then
+                        if rowByText[saved] then
+                            selectedItem = saved
+                            refreshVisuals()
+                            emitChange()
+                        else
+                            pendingSaved = saved
+                        end
+                    end
+                elseif type(saved) == "table" then
+                    local valid, missing = {}, {}
+                    for _, value in ipairs(saved) do
+                        if type(value) == "string" then
+                            if rowByText[value] then
+                                if not table.find(valid, value) then
+                                    table.insert(valid, value)
+                                end
+                            else
+                                table.insert(missing, value)
+                            end
+                        end
+                    end
+                    if #valid > 0 then
+                        selectedItems = valid
                         refreshVisuals()
                         emitChange()
                     end
-                elseif type(saved) == "table" then
-                    selectedItems = {}
-                    for _, value in ipairs(saved) do
-                        if table.find(options, value) and not table.find(selectedItems, value) then
-                            table.insert(selectedItems, value)
-                        end
+                    if #missing > 0 then
+                        pendingSaved = missing
                     end
-                    refreshVisuals()
-                    emitChange()
                 end
             end)
             if homeFlag then
                 ElementSnapshots[elementId] = nil
             end
-            return container
+
+            -- ----- public control API (all guarded, never throws) -----
+            local api = {Instance = container}
+
+            local function alive()
+                return not isSessionStale() and container:IsDescendantOf(game)
+            end
+
+            function api.Refresh(_, newOptions, newPhotoConfig)
+                if not alive() then return end
+                pcall(function()
+                    rebuildList(newOptions, newPhotoConfig ~= nil and newPhotoConfig or photoConfig)
+                    local removed = pruneSelection()
+                    local restored = applyPendingSelection()
+                    refreshVisuals()
+                    if restored then
+                        emitChange()
+                    elseif removed then
+                        recordSelection()
+                    end
+                end)
+            end
+            api.SetOptions = api.Refresh
+
+            function api.Set(_, value)
+                if not alive() then return end
+                pcall(function()
+                    pendingSaved = nil
+                    if single then
+                        if value == nil or value == "" then
+                            selectedItem = nil
+                        else
+                            local text = tostring(value)
+                            -- Unknown item: ignored on purpose (no error, selection unchanged)
+                            if not rowByText[text] then return end
+                            selectedItem = text
+                        end
+                    else
+                        local wanted = {}
+                        if type(value) == "table" then
+                            for _, v in ipairs(value) do
+                                wanted[#wanted + 1] = tostring(v)
+                            end
+                        elseif value ~= nil then
+                            wanted[1] = tostring(value)
+                        end
+                        local valid = {}
+                        for _, text in ipairs(wanted) do
+                            if rowByText[text] and not table.find(valid, text) then
+                                table.insert(valid, text)
+                            end
+                        end
+                        selectedItems = valid
+                    end
+                    refreshVisuals()
+                    emitChange()
+                end)
+            end
+            api.Select = api.Set
+
+            function api.Get()
+                if single then return selectedItem end
+                return table.clone(selectedItems)
+            end
+
+            function api.Clear()
+                if not alive() then return end
+                pcall(function()
+                    pendingSaved = nil
+                    selectedItem = nil
+                    selectedItems = {}
+                    refreshVisuals()
+                    emitChange()
+                end)
+            end
+
+            return setmetatable(api, {
+                -- Still usable like the Instance (container.Parent, container:Destroy(), ...)
+                __index = function(_, key)
+                    local value = container[key]
+                    if type(value) == "function" then
+                        return function(_, ...)
+                            return value(container, ...)
+                        end
+                    end
+                    return value
+                end,
+                __newindex = function(_, key, value)
+                    container[key] = value
+                end
+            })
         end
 
-        function TabData:CreateDropdown(dropName, options, callback, forceHome)
-            return buildDropdown(dropName, options, callback, false, forceHome)
+        -- forceHome slot may directly hold the photoConfig (table or function) for convenience
+        local function splitDropdownArgs(forceHome, photoConfig)
+            if type(forceHome) == "table" or type(forceHome) == "function" then
+                return nil, forceHome
+            end
+            return forceHome, photoConfig
         end
 
-        function TabData:CreateDropdownTarget(dropName, options, callback, forceHome)
-            return buildDropdown(dropName, options, callback, true, forceHome)
+        function TabData:CreateDropdown(dropName, options, callback, forceHome, photoConfig)
+            local homeArg, photoArg = splitDropdownArgs(forceHome, photoConfig)
+            return buildDropdown(dropName, options, callback, false, homeArg, photoArg)
+        end
+
+        function TabData:CreateDropdownTarget(dropName, options, callback, forceHome, photoConfig)
+            local homeArg, photoArg = splitDropdownArgs(forceHome, photoConfig)
+            return buildDropdown(dropName, options, callback, true, homeArg, photoArg)
         end
         
         function TabData:CreateSlider(sliderName, min, max, callback, forceHome)
@@ -4283,7 +4792,15 @@ function NemoZLibrary:CreateWindow(config)
         -- Hold 5s on the image to create a floating copy (hold 5s on the copy removes it)
         attachFiveSecondHoldToCreateFloat(homeMedia.Instance, "Home Media", false, function()
             local source = normalizeMediaSource(HomeMediaSource)
-            if not source then return end
+            if not source then
+                -- No valid link yet: give a short red flash instead of silently doing nothing
+                local flashStroke = homeMedia.Instance:FindFirstChildOfClass("UIStroke")
+                if flashStroke then
+                    flashStroke.Color = Color3.fromRGB(255, 90, 90)
+                    tween(flashStroke, 0.6, {Color = mix(Theme.Primary, 0.15)})
+                end
+                return
+            end
             createFloatingFromEntry(HOME_MEDIA_FLOAT_ID, {
                 Type = "Image",
                 Label = "Home Media",
@@ -4313,6 +4830,11 @@ function NemoZLibrary:CreateWindow(config)
                 return game:HttpGet(OVERLAY_URL)
             end)
             if not okGet or type(source) ~= "string" or source == "" then
+                return false
+            end
+            -- 404 / rate-limit pages are HTML, not Lua: refuse them before loadstring
+            local head = source:sub(1, 200):lower()
+            if head:match("^%s*<!doctype") or head:match("^%s*<html") then
                 return false
             end
             if type(loadstring) ~= "function" then
@@ -4492,6 +5014,7 @@ function NemoZLibrary:CreateWindow(config)
     local miniAtTop = true
     local miniLastKey = nil
     local miniWingToken = 0
+    local miniOpenToken = 0
     local MINI_TWEEN = TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 
     local function miniGo(inst, props, animate)
@@ -4527,6 +5050,22 @@ function NemoZLibrary:CreateWindow(config)
             TextTransparency = expanded and 0 or 1
         }, animate)
         miniGo(MiniDivider, {BackgroundTransparency = expanded and 0.8 or 1}, animate)
+
+        -- A collapsed (circle) mini bar must not react to taps on the hidden "open" text
+        MiniOpenButton.Active = expanded
+        miniOpenToken += 1
+        local openToken = miniOpenToken
+        if expanded then
+            MiniOpenButton.Visible = true
+        elseif animate then
+            task.delay(0.26, function()
+                if openToken == miniOpenToken and not isSessionStale() then
+                    MiniOpenButton.Visible = false
+                end
+            end)
+        else
+            MiniOpenButton.Visible = false
+        end
 
         miniWingToken += 1
         local token = miniWingToken
@@ -4610,8 +5149,8 @@ function NemoZLibrary:CreateWindow(config)
             startPos = MiniMainFrame.Position
         end
     end
-    MiniMainFrame.InputBegan:Connect(beginMiniDrag)
-    MiniDragButton.InputBegan:Connect(beginMiniDrag)
+    trackConnection(MiniMainFrame.InputBegan:Connect(beginMiniDrag))
+    trackConnection(MiniDragButton.InputBegan:Connect(beginMiniDrag))
     trackConnection(UserInputService.InputChanged:Connect(function(input)
         if isSessionStale() then return end
         -- Single place that moves the main window (also needs a recorded start position)
@@ -4653,9 +5192,13 @@ function NemoZLibrary:CreateWindow(config)
     end))
 
     local isMini = false
+    local SearchApi = {}
     local MainFullSizeRef = {Value = Vector2.new(500, 300)}
     trackConnection(StatsButton.MouseButton1Click:Connect(function()
         isMini = not isMini
+        if isMini and SearchApi.Close then
+            SearchApi.Close()
+        end
         Sidebar.Visible = not isMini
         PageContainer.Visible = not isMini
         local full = MainFullSizeRef.Value
@@ -4833,8 +5376,9 @@ function NemoZLibrary:CreateWindow(config)
 
         local function setSearchOpen(open)
             searchOpen = open
-            local viewWidth = Header.AbsoluteSize.X
-            local openWidth = math.clamp(math.floor(viewWidth * 0.57) - 24, 120, 190)
+            -- Room between the Header's left edge and the pill's right edge (Home sits at 57% of the Header)
+            local roomWidth = math.floor(Header.AbsoluteSize.X * 0.57) - 6 - 16
+            local openWidth = math.clamp(math.max(100, roomWidth), 100, 190)
             searchBox.Size = UDim2.fromOffset(openWidth - SEARCH_W - 12, SEARCH_H)
             tween(searchPill, 0.22, {
                 Size = UDim2.fromOffset(open and openWidth or SEARCH_W, SEARCH_H)
@@ -4857,8 +5401,15 @@ function NemoZLibrary:CreateWindow(config)
         end
 
         trackConnection(searchButton.MouseButton1Click:Connect(function()
+            -- No searching while the window is collapsed to the Stats strip
+            if isMini and not searchOpen then return end
             setSearchOpen(not searchOpen)
         end))
+        SearchApi.Close = function()
+            if searchOpen then
+                setSearchOpen(false)
+            end
+        end
     end
 
     local function clampMiniFramePosition(targetPos)
@@ -5050,7 +5601,7 @@ function NemoZLibrary:CreateWindow(config)
                 PingLabel.Text = "PING: " .. ping
                 PingLabel.TextColor3 = (ping > 100) and Color3.fromRGB(255, 50, 50) or normal
 
-                LossLabel.Text = "LOSS: 0%"
+                LossLabel.Text = "LOSS: N/A"
                 LossLabel.TextColor3 = normal
 
                 lastTick = tick()
