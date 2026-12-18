@@ -4877,15 +4877,30 @@ function NemoZLibrary:CreateWindow(config)
 
         HomeApi:CreateParagraph(
             "Help & Slash Commands",
-            "/e between or /e center: Move the main menu, mini bar, and floating buttons back to a safe center position.\n" ..
-            "Hold 5s on a non-Home button or toggle: Create a compact floating button.\n" ..
-            "Hold 5s on a floating button: Remove that floating button.\n" ..
-            "Save history: Save and restore non-Home control states and floating buttons on reload without affecting Home controls or PickerCore.\n" ..
-            "/e player <username> — Switches the 3D overlay to that player's avatar.\n" ..
-            "/e player <username> r6 / r15 — Switches to that player's avatar in R6 or R15 rig.\n" ..
-            "/e player me / self / reset — Resets the 3D overlay back to your own avatar.\n" ..
-            "/e r6 / r15 — Switches the 3D overlay rig between R6 and R15.\n" ..
-            "Acceptable HTTP links: .jpg; .jpeg; .webp; .bin; .png; .gif; .avif; .jfif; .pjpeg; .pjp; .bmp; .ico;... (but it's not 100% certain that all tails will show up in the picture.)",
+            "[1. Giao diện & Vị trí]\n" ..
+            "• /e between hoặc /e center: Đưa menu chính, thanh mini và toàn bộ nút nổi về vị trí giữa màn hình an toàn.\n\n" ..
+            "[2. Lệnh 3D Character Viewport Overlay]\n" ..
+            "• /e player <username>: Đổi avatar của 3D Overlay sang người chơi đó.\n" ..
+            "• /e player <username> r6 | r15: Đổi sang avatar người chơi đó với rig R6 hoặc R15.\n" ..
+            "• /e player me | self | reset: Đưa 3D Overlay về lại avatar của chính bạn.\n" ..
+            "• /e r6 | r15: Chuyển đổi rig của 3D Overlay giữa R6 và R15.\n\n" ..
+            "[3. Thao tác nhanh (Mobile & PC)]\n" ..
+            "• Giữ 5 giây trên nút/toggle/ảnh (ngoài Home): Tạo nút nổi (floating) gọn nhẹ. Kéo tay trượt quá 8px sẽ tự hủy đếm.\n" ..
+            "• Giữ 5 giây trên nút nổi: Xóa nút nổi đó.\n\n" ..
+            "[4. Lưu trữ cấu hình (Save history)]\n" ..
+            "• Bật: Tự động lưu và khôi phục trạng thái các control ngoài Home cùng nút nổi khi chạy lại script.\n" ..
+            "• Tắt: Xóa lịch sử trạng thái và nút nổi đã lưu.\n" ..
+            "• Lưu ý: Giao diện Home (Theme Colors, Media, 3D Overlay) hoạt động độc lập, không bị ghi đè bởi Save history.\n\n" ..
+            "[5. Media & Link ảnh HTTP]\n" ..
+            "• Định dạng nhận diện tự động qua chữ ký dữ liệu: .png, .jpg, .jpeg, .jfif, .pjpeg, .pjp, .webp, .avif, .gif, .bmp, .ico (và link dạng .bin).\n" ..
+            "• Không đảm bảo 100% mọi đuôi/link đều hiển thị được do giới hạn kích thước, mạng hoặc engine.\n\n" ..
+            "[6. Chỉ số FPS / PING / LOSS]\n" ..
+            "• FPS & PING: Đo trực tiếp trên client.\n" ..
+            "• LOSS: Dưới 1% hiển thị màu bình thường; từ 1% trở lên cảnh báo màu đỏ. Dấu ~ nghĩa là ước lượng tự động trên client, chỉ mang tính tham khảo, không thay thế số đo packet loss bằng công cụ mạng ngoài.\n" ..
+            "• Khi LOSS đỏ: mở Performance Stats / Developer Console trong game, đồng thời chạy ping liên tục hoặc mtr/traceroute bằng công cụ mạng bên ngoài để đối chiếu.\n" ..
+            "• Mạng ngoài rớt gói cao: kiểm tra modem/router, đổi kênh Wi-Fi hoặc chuyển 4G/5G.\n" ..
+            "• Mạng ngoài ổn định (0%) mà game vẫn khựng: nghiêng về tuyến tới server, tải server hoặc xung đột script/executor.\n" ..
+            "• Muốn nhập số đo ngoài: Window:SetLoss(phần trăm) để hiển thị (không dấu ~); Window:SetLoss(nil) quay về ước lượng tự động.",
             true
         )
     end
@@ -5584,6 +5599,59 @@ function NemoZLibrary:CreateWindow(config)
         end
     end))
 
+    -- LOSS indicator. The automatic value is only a client-side estimate: a short window of PING and
+    -- receive-rate samples is checked for ping spikes that coincide with a stalled receive rate.
+    -- A figure measured with an external tool can be shown with Window:SetLoss(percent).
+    local lossManual = nil
+    local lossWindow = {}
+    local StatsService = nil
+    pcall(function()
+        StatsService = game:GetService("Stats")
+    end)
+
+    function Window:SetLoss(percent)
+        local value = tonumber(percent)
+        if value == nil or value ~= value then
+            lossManual = nil
+        else
+            lossManual = math.clamp(value, 0, 100)
+        end
+    end
+
+    local function estimateLossPercent(pingMs, recvKbps)
+        table.insert(lossWindow, {ping = pingMs, recv = recvKbps})
+        if #lossWindow > 20 then
+            table.remove(lossWindow, 1)
+        end
+        if #lossWindow < 6 then
+            return 0
+        end
+
+        local pings = {}
+        local recvSum, recvCount = 0, 0
+        for _, sample in ipairs(lossWindow) do
+            pings[#pings + 1] = sample.ping
+            if sample.recv then
+                recvSum += sample.recv
+                recvCount += 1
+            end
+        end
+        table.sort(pings)
+        local median = pings[math.ceil(#pings / 2)]
+        local recvAverage = (recvCount > 0) and (recvSum / recvCount) or nil
+
+        local suspicious = 0
+        for _, sample in ipairs(lossWindow) do
+            local spike = sample.ping > math.max(150, median * 2)
+            local stalled = recvAverage ~= nil and sample.recv ~= nil
+                and recvAverage > 5 and sample.recv < recvAverage * 0.1
+            if spike and (stalled or sample.ping > median * 3) then
+                suspicious += 1
+            end
+        end
+        return suspicious / #lossWindow * 100
+    end
+
     do
         local lastTick = tick()
         local frames = 0
@@ -5601,8 +5669,28 @@ function NemoZLibrary:CreateWindow(config)
                 PingLabel.Text = "PING: " .. ping
                 PingLabel.TextColor3 = (ping > 100) and Color3.fromRGB(255, 50, 50) or normal
 
-                LossLabel.Text = "LOSS: N/A"
-                LossLabel.TextColor3 = normal
+                local recvKbps = nil
+                if StatsService then
+                    local okRecv, recvValue = pcall(function()
+                        return StatsService.DataReceiveKbps
+                    end)
+                    if okRecv and type(recvValue) == "number" then
+                        recvKbps = recvValue
+                    end
+                end
+                local autoLoss = estimateLossPercent(ping, recvKbps)
+
+                local lossValue = lossManual or autoLoss
+                local lossRounded = math.floor(lossValue + 0.5)
+                if lossManual then
+                    LossLabel.Text = "LOSS: " .. lossRounded .. "%"
+                elseif lossRounded >= 1 then
+                    LossLabel.Text = "LOSS~" .. lossRounded .. "%"
+                else
+                    LossLabel.Text = "LOSS~<1%"
+                end
+                -- Under 1% keeps the normal color; 1% and above turns red
+                LossLabel.TextColor3 = (lossRounded >= 1) and Color3.fromRGB(255, 50, 50) or normal
 
                 lastTick = tick()
                 frames = 0
