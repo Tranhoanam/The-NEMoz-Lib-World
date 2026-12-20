@@ -4123,7 +4123,7 @@ function NemoZLibrary:CreateWindow(config)
             return container
         end
 
-        -- Dùng chung addAura, addImageAura và resolveImageConnection ở phạm vi CreateWindow
+        -- Shares addAura, addImageAura and resolveImageConnection at CreateWindow scope
         
         function TabData:CreateImage(imageName, imageConnection, captionText, forceHome)
             local homeFlag = resolveHome(forceHome)
@@ -4877,30 +4877,30 @@ function NemoZLibrary:CreateWindow(config)
 
         HomeApi:CreateParagraph(
             "Help & Slash Commands",
-            "[1. Giao diện & Vị trí]\n" ..
-            "• /e between hoặc /e center: Đưa menu chính, thanh mini và toàn bộ nút nổi về vị trí giữa màn hình an toàn.\n\n" ..
-            "[2. Lệnh 3D Character Viewport Overlay]\n" ..
-            "• /e player <username>: Đổi avatar của 3D Overlay sang người chơi đó.\n" ..
-            "• /e player <username> r6 | r15: Đổi sang avatar người chơi đó với rig R6 hoặc R15.\n" ..
-            "• /e player me | self | reset: Đưa 3D Overlay về lại avatar của chính bạn.\n" ..
-            "• /e r6 | r15: Chuyển đổi rig của 3D Overlay giữa R6 và R15.\n\n" ..
-            "[3. Thao tác nhanh (Mobile & PC)]\n" ..
-            "• Giữ 5 giây trên nút/toggle/ảnh (ngoài Home): Tạo nút nổi (floating) gọn nhẹ. Kéo tay trượt quá 8px sẽ tự hủy đếm.\n" ..
-            "• Giữ 5 giây trên nút nổi: Xóa nút nổi đó.\n\n" ..
-            "[4. Lưu trữ cấu hình (Save history)]\n" ..
-            "• Bật: Tự động lưu và khôi phục trạng thái các control ngoài Home cùng nút nổi khi chạy lại script.\n" ..
-            "• Tắt: Xóa lịch sử trạng thái và nút nổi đã lưu.\n" ..
-            "• Lưu ý: Giao diện Home (Theme Colors, Media, 3D Overlay) hoạt động độc lập, không bị ghi đè bởi Save history.\n\n" ..
-            "[5. Media & Link ảnh HTTP]\n" ..
-            "• Định dạng nhận diện tự động qua chữ ký dữ liệu: .png, .jpg, .jpeg, .jfif, .pjpeg, .pjp, .webp, .avif, .gif, .bmp, .ico (và link dạng .bin).\n" ..
-            "• Không đảm bảo 100% mọi đuôi/link đều hiển thị được do giới hạn kích thước, mạng hoặc engine.\n\n" ..
-            "[6. Chỉ số FPS / PING / LOSS]\n" ..
-            "• FPS & PING: Đo trực tiếp trên client.\n" ..
-            "• LOSS: Dưới 1% hiển thị màu bình thường; từ 1% trở lên cảnh báo màu đỏ. Dấu ~ nghĩa là ước lượng tự động trên client, chỉ mang tính tham khảo, không thay thế số đo packet loss bằng công cụ mạng ngoài.\n" ..
-            "• Khi LOSS đỏ: mở Performance Stats / Developer Console trong game, đồng thời chạy ping liên tục hoặc mtr/traceroute bằng công cụ mạng bên ngoài để đối chiếu.\n" ..
-            "• Mạng ngoài rớt gói cao: kiểm tra modem/router, đổi kênh Wi-Fi hoặc chuyển 4G/5G.\n" ..
-            "• Mạng ngoài ổn định (0%) mà game vẫn khựng: nghiêng về tuyến tới server, tải server hoặc xung đột script/executor.\n" ..
-            "• Muốn nhập số đo ngoài: Window:SetLoss(phần trăm) để hiển thị (không dấu ~); Window:SetLoss(nil) quay về ước lượng tự động.",
+            "[1. Interface & Position]\n" ..
+            "• /e between or /e center: Moves the main menu, the mini bar and every floating button back to a safe center position.\n\n" ..
+            "[2. 3D Character Viewport Overlay Commands]\n" ..
+            "• /e player <username>: Switches the 3D Overlay to that player's avatar.\n" ..
+            "• /e player <username> r6 | r15: Switches to that player's avatar with an R6 or R15 rig.\n" ..
+            "• /e player me | self | reset: Resets the 3D Overlay back to your own avatar.\n" ..
+            "• /e r6 | r15: Switches the 3D Overlay rig between R6 and R15.\n\n" ..
+            "[3. Quick Actions (Mobile & PC)]\n" ..
+            "• Hold 5s on a button/toggle/image (outside Home): Creates a compact floating button. Sliding your finger more than 8px cancels the countdown.\n" ..
+            "• Hold 5s on a floating button: Removes that floating button.\n\n" ..
+            "[4. Saved Settings (Save history)]\n" ..
+            "• On: Automatically saves and restores the state of controls outside Home, plus floating buttons, when the script is run again.\n" ..
+            "• Off: Clears the saved state history and floating buttons.\n" ..
+            "• Note: Home (Theme Colors, Media, 3D Overlay) works independently and is never overwritten by Save history.\n\n" ..
+            "[5. Media & HTTP Image Links]\n" ..
+            "• Formats are detected automatically from the file signature: .png, .jpg, .jpeg, .jfif, .pjpeg, .pjp, .webp, .avif, .gif, .bmp, .ico (and .bin links).\n" ..
+            "• Not every extension or link is guaranteed to display, because of size limits, the network or the engine.\n\n" ..
+            "[6. FPS / PING / LOSS]\n" ..
+            "• FPS & PING: Measured directly on the client.\n" ..
+            "• LOSS: Below 1% keeps the normal color; 1% and above turns red. A ~ means an automatic client-side estimate, for reference only; it does not replace packet loss measured with an external network tool.\n" ..
+            "• When LOSS turns red: open Performance Stats / Developer Console in game and run a continuous ping or mtr/traceroute with an outside network tool to compare.\n" ..
+            "• Outside network drops many packets: check the modem/router, change the Wi-Fi channel or switch to 4G/5G.\n" ..
+            "• Outside network is stable (0%) but the game still stutters: suspect the route to the server, server load or a script/executor conflict.\n" ..
+            "• To enter a value measured elsewhere: Window:SetLoss(percent) shows it (no ~); Window:SetLoss(nil) returns to the automatic estimate.",
             true
         )
     end
@@ -5682,13 +5682,9 @@ function NemoZLibrary:CreateWindow(config)
 
                 local lossValue = lossManual or autoLoss
                 local lossRounded = math.floor(lossValue + 0.5)
-                if lossManual then
-                    LossLabel.Text = "LOSS: " .. lossRounded .. "%"
-                elseif lossRounded >= 1 then
-                    LossLabel.Text = "LOSS~" .. lossRounded .. "%"
-                else
-                    LossLabel.Text = "LOSS~<1%"
-                end
+                -- Compact header text: only the current number and %. "LOSS:" = value set with
+                -- Window:SetLoss, "LOSS~" = automatic client-side estimate.
+                LossLabel.Text = (lossManual and "LOSS: " or "LOSS~") .. lossRounded .. "%"
                 -- Under 1% keeps the normal color; 1% and above turns red
                 LossLabel.TextColor3 = (lossRounded >= 1) and Color3.fromRGB(255, 50, 50) or normal
 
